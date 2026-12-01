@@ -10,7 +10,8 @@
  * - MockProvider: search/fetch, always-available contract.
  * - ProviderRegistry: priority ordering, retailer overrides, and
  *   the production guard — MockProvider is registered only when
- *   NODE_ENV !== 'production' (getProviderRegistry singleton).
+ *   NODE_ENV !== 'production' AND MOCK_PROVIDER_ENABLED === 'true'
+ *   (Phase 4, Audit 3: explicit opt-in, not merely "non-prod").
  *
  * Deliberately NOT covered here: Apify fail-closed behaviour —
  * already covered by tests/section16-apify-guard.test.ts.
@@ -164,24 +165,32 @@ describe('CsvProvider', () => {
     expect(product.images).toEqual(['https://example.com/w.jpg', 'https://example.com/w2.jpg']);
   });
 
-  it('defaults missing price to 0, missing currency to USD, missing retailer to the default slug', async () => {
-    const csv = 'name,brand\nPlain Widget,Acme\n';
+  it('defaults missing price to 0 and missing retailer to the default slug; a missing currency REJECTS the row (never assumed USD)', async () => {
+    // Phase 4 (Audit 3): the old test pinned `currency: 'USD'`
+    // for a row with no currency column — an assumed currency.
+    // A missing currency is now a rejection, like a missing name.
+    const csv = 'name,brand,currency\nPlain Widget,Acme,USD\n';
     const provider = new CsvProvider({ csv, defaultRetailerSlug: 'amazon' });
     const [product] = await provider.search({ query: '' });
     expect(product.price).toBe(0);
     expect(product.currency).toBe('USD');
     expect(product.retailerSlug).toBe('amazon');
     expect(product.availability).toBe('unknown');
+
+    const rejected = new CsvProvider({ csv: 'name,brand\nPlain Widget,Acme\n' });
+    expect(await rejected.search({ query: '' })).toEqual([]);
+    expect(rejected.getLastLoadRejections()).toHaveLength(1);
+    expect(rejected.getLastLoadRejections()[0].reason).toMatch(/missing currency/);
   });
 
   it('normalizes availability values', async () => {
     const csv = [
-      'name,availability',
-      'A,In Stock',
-      'B,out of stock',
-      'C,limited stock',
-      'D,pre-order',
-      'E,maybe',
+      'name,availability,currency',
+      'A,In Stock,USD',
+      'B,out of stock,USD',
+      'C,limited stock,USD',
+      'D,pre-order,USD',
+      'E,maybe,USD',
     ].join('\n');
     const provider = new CsvProvider({ csv });
     const products = await provider.search({ query: '' });
@@ -195,7 +204,7 @@ describe('CsvProvider', () => {
   });
 
   it('generates a csv- prefixed externalId when the row has none', async () => {
-    const provider = new CsvProvider({ csv: 'name,price\nWidget,10\n' });
+    const provider = new CsvProvider({ csv: 'name,price,currency\nWidget,10,USD\n' });
     const [product] = await provider.search({ query: '' });
     expect(product.externalId).toMatch(/^csv-/);
   });
@@ -372,15 +381,29 @@ describe('getProviderRegistry production guard', () => {
     resetProviderRegistry();
   });
 
-  it('registers MockProvider outside production', () => {
+  // Phase 4 (Audit 3): MockProvider is EXPLICIT OPT-IN now, not
+  // merely "any non-production env" — the old rule registered it
+  // in every dev/preview/test env, so any non-production refresh
+  // trigger could ingest its five fake products (2026-11-05).
+  it('does NOT register MockProvider outside production unless explicitly opted in', () => {
     vi.stubEnv('NODE_ENV', 'test');
+    delete process.env.MOCK_PROVIDER_ENABLED;
+    const registry = getProviderRegistry();
+    expect(registry.getAll().map((p) => p.key)).not.toContain('mock');
+    expect(registry.get('mock')).toBeUndefined();
+  });
+
+  it('registers MockProvider outside production when MOCK_PROVIDER_ENABLED=true', () => {
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('MOCK_PROVIDER_ENABLED', 'true');
     const registry = getProviderRegistry();
     expect(registry.getAll().map((p) => p.key)).toContain('mock');
     expect(registry.get('mock')?.isAvailable()).toBe(true);
   });
 
-  it('does NOT register MockProvider in production (fake products must never reach prod)', () => {
+  it('does NOT register MockProvider in production even when the flag is set', () => {
     vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('MOCK_PROVIDER_ENABLED', 'true');
     const registry = getProviderRegistry();
     expect(registry.getAll().map((p) => p.key)).not.toContain('mock');
     expect(registry.get('mock')).toBeUndefined();

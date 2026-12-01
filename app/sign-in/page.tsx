@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/features/auth';
 import type { AuthErrorCode } from '@/features/auth/auth-errors';
+import { env } from '@/lib/config/env';
 import { isSafeRedirectPath } from '@/lib/utils/safe-redirect';
 import { AuthShell } from '@/components/layout/auth-shell';
 import { GoogleSignInButton } from '@/components/auth/google-sign-in-button';
@@ -31,6 +32,15 @@ function SignInContent() {
   // Section 18, item 58 — a layout guard redirects here with
   // ?reason=session-expired when the session ends mid-use.
   const sessionExpired = searchParams.get('reason') === 'session-expired';
+  // Repair Agent A (A1): the server callback route redirects here
+  // with ?error=oauth when the code exchange fails. Only that one
+  // fixed code is honoured — the raw param is never rendered.
+  const callbackOAuthFailed = searchParams.get('error') === 'oauth';
+  // Instant signup: the callback distinguishes a user who cancelled
+  // Google sign-in (access_denied) with ?error=oauth_cancelled, so
+  // the cancellation gets its own copy instead of the generic
+  // OAuth-failure banner (mapOAuthError's access_denied wording).
+  const callbackOAuthCancelled = searchParams.get('error') === 'oauth_cancelled';
   const { signIn, signInWithGoogle } = useAuth();
 
   const [email, setEmail] = useState('');
@@ -75,7 +85,10 @@ function SignInContent() {
     setError('');
     setGoogleLoading(true);
     try {
-      const result = await signInWithGoogle();
+      // Carry the validated ?redirect= through the Google flow so
+      // the callback lands the user where they were going (the
+      // provider validates it again before appending ?next=).
+      const result = await signInWithGoogle(redirect);
       if (!result.success) {
         setError(result.error || 'Google Sign-In is not available');
         setGoogleLoading(false);
@@ -106,6 +119,24 @@ function SignInContent() {
             className="rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
           >
             Your session expired — please sign in again.
+          </div>
+        )}
+        {callbackOAuthFailed && (
+          <div
+            role="status"
+            className="rounded-md bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            Google sign-in did not work. Try again, or sign in with your email and password
+            instead.
+          </div>
+        )}
+        {callbackOAuthCancelled && (
+          <div
+            role="status"
+            className="rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+          >
+            You cancelled Google sign-in. Try again, or sign in with your email and password
+            instead.
           </div>
         )}
         {error && (
@@ -178,16 +209,24 @@ function SignInContent() {
         </Button>
       </form>
 
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center">
-          <span className="w-full border-t" />
-        </div>
-        <div className="relative flex justify-center text-xs uppercase">
-          <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
-        </div>
-      </div>
+      {/* Repair Agent A (A7): the Google kill-switch
+          (NEXT_PUBLIC_ENABLE_GOOGLE_AUTH, default true) gates the
+          whole Google block — divider included, so disabling it
+          leaves no dangling "Or continue with". */}
+      {env.enableGoogleAuth && (
+        <>
+          <div className="relative my-6">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
+            </div>
+          </div>
 
-      <GoogleSignInButton onClick={handleGoogle} loading={googleLoading} />
+          <GoogleSignInButton onClick={handleGoogle} loading={googleLoading} />
+        </>
+      )}
     </AuthShell>
   );
 }

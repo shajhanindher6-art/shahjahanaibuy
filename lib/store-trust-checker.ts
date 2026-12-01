@@ -9,8 +9,8 @@
  * mean for the grade?
  *
  * Honesty rules:
- * - The 84 stores are the directory stores (lib/stores.ts:
- *   80 local + 4 global). Only the priced merchants in the
+ * - The 85 stores are the directory stores (lib/stores.ts:
+ *   80 local + 5 global). Only the priced merchants in the
  *   `merchants` table (Amazon, Best Buy) can have a policy record
  *   at all — every other directory store has no merchant row, so
  *   it honestly renders "Not enough data", never a guessed grade.
@@ -70,7 +70,7 @@ export function describeStoreTrust(input: {
       status: 'no-store-selected',
       heading: 'Pick a store to check',
       lines: [
-        'Choose any of the 84 stores in the directory and this page shows its trust grade — or says plainly when there is not enough recorded data to grade it.',
+        'Choose any of the 85 stores in the directory and this page shows its trust grade — or says plainly when there is not enough recorded data to grade it.',
       ],
     };
   }

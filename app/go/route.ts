@@ -25,6 +25,11 @@ import { logApiRequest, rateLimitResponse, getClientIp } from '@/lib/api/middlew
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
 import { logger } from '@/lib/config/logger';
 import {
+  buildClickFingerprint,
+  isDuplicateClick,
+  recordClickDedupe,
+} from '@/lib/click-dedupe';
+import {
   isTrackableClickHost,
   resolveGeoCountryOrNull,
 } from '@/services/affiliate-geo';
@@ -58,6 +63,12 @@ function asCappedString(value: string | null, max: number): string | null {
  * same table, same fields, same privacy (no IP, no user agent, no
  * user id — country from the server's own geo signal only). Never
  * throws; a failure only means the click was not stored.
+ *
+ * Cycle 4 (M-55) — duplicate-click prevention: a repeat of the
+ * same IP + user-agent + target URL inside 60s is not stored
+ * again (lib/click-dedupe.ts — one-way hash, in-memory only).
+ * The redirect still happens; only the duplicate INSERT is
+ * skipped.
  */
 async function recordGoClick(
   request: NextRequest,
@@ -65,6 +76,17 @@ async function recordGoClick(
   productSlug: string | null,
   merchantName: string | null
 ): Promise<void> {
+  const fingerprint = buildClickFingerprint(
+    getClientIp(request),
+    request.headers.get('user-agent'),
+    targetUrl
+  );
+  if (isDuplicateClick(fingerprint)) {
+    logger.warn('[go] duplicate click inside window, not stored again', {
+      productSlug,
+    });
+    return;
+  }
   try {
     const supabase = createSupabaseServiceClient();
     if (!supabase) {
@@ -89,6 +111,10 @@ async function recordGoClick(
         code: (error as { code?: unknown }).code ?? null,
         message: error.message,
       });
+    } else {
+      // Only a stored click burns the window — a failed insert
+      // must not hide the retry.
+      recordClickDedupe(fingerprint);
     }
   } catch {
     // Silent by design — tracking must never break navigation.

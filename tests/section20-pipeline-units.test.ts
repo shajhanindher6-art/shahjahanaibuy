@@ -27,7 +27,7 @@
  *   raw (no 50-floor), and a second test pins the thin-row
  *   rejection.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterAll } from 'vitest';
 import { validateRawProduct } from '@/services/pipeline/validation';
 import { normalizeProduct } from '@/services/pipeline/normalization';
 import { findDuplicate, normalizeDedupeText, nameTokenSimilarity, NAME_BRAND_FUZZY_THRESHOLD } from '@/services/pipeline/deduplication';
@@ -35,6 +35,20 @@ import { processImages, processImagesDetailed } from '@/services/pipeline/image-
 import { assignCategory } from '@/services/pipeline/category-assignment';
 import { detectBrand } from '@/services/pipeline/brand-detection';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
+
+// B1 (Repair Agent B): the mocked Supabase client is built with the
+// service-role key — ingestion/processors fail loud without one, so
+// these tests set a placeholder key. The key is never used against a
+// real database (createClient is mocked in each file).
+// Serial-run isolation (auth audit B1): this placeholder must not
+// leak to later files in the single-fork run — restore the previous
+// value (usually unset) when this file finishes.
+const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= 'test-service-role-key';
+afterAll(() => {
+  if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+});
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -331,6 +345,36 @@ describe('findDuplicate', () => {
     expect(out).toEqual({ existingProductId: 'prod-gtin', isDuplicate: true, matchedBy: 'gtin', confidence: 0.9, existingModelNumber: null });
   });
 
+  it('matches when TWO rows share the GTIN — the maybeSingle PGRST116 hole (M2)', async () => {
+    // Phase 4 (security, M2): the old `.maybeSingle()` ERRORED
+    // when two rows shared a GTIN, and the error was discarded —
+    // so the leg reported "no match" for exactly the duplicate it
+    // exists to catch. `.limit(2)` reports the first twin.
+    const client = fakeClient({
+      products: [
+        { id: 'prod-gtin-a', gtin: '027242920910' },
+        { id: 'prod-gtin-b', gtin: '027242920910' },
+      ],
+    });
+    const out = await findDuplicate(client, normalizedFixture());
+    expect(out.isDuplicate).toBe(true);
+    expect(out.matchedBy).toBe('gtin');
+    expect(out.existingProductId).toBe('prod-gtin-a');
+  });
+
+  it('matches when TWO rows share the slug (M2)', async () => {
+    const client = fakeClient({
+      products: [
+        { id: 'prod-slug-a', slug: 'sony-wh-1000xm5' },
+        { id: 'prod-slug-b', slug: 'sony-wh-1000xm5' },
+      ],
+    });
+    const out = await findDuplicate(client, normalizedFixture());
+    expect(out.isDuplicate).toBe(true);
+    expect(out.matchedBy).toBe('slug');
+    expect(out.existingProductId).toBe('prod-slug-a');
+  });
+
   it('falls back to slug when the GTIN does not match', async () => {
     const client = fakeClient({ products: [{ id: 'prod-slug', slug: 'sony-wh-1000xm5' }] });
     const out = await findDuplicate(client, normalizedFixture());
@@ -387,6 +431,23 @@ describe('findDuplicate', () => {
     expect(out.isDuplicate).toBe(false);
   });
 
+  it('ignores a soft-deleted GTIN twin — a deleted row does not block re-ingest (L5)', async () => {
+    const client = fakeClient({
+      products: [{ id: 'prod-deleted', gtin: '027242920910', deleted_at: '2026-11-20T00:00:00.000Z' }],
+    });
+    const out = await findDuplicate(client, normalizedFixture());
+    expect(out.isDuplicate).toBe(false);
+    expect(out.existingProductId).toBeNull();
+  });
+
+  it('ignores a soft-deleted slug twin (L5)', async () => {
+    const client = fakeClient({
+      products: [{ id: 'prod-deleted', slug: 'sony-wh-1000xm5', deleted_at: '2026-11-20T00:00:00.000Z' }],
+    });
+    const out = await findDuplicate(client, normalizedFixture({ gtin: undefined }));
+    expect(out.isDuplicate).toBe(false);
+  });
+
   it('returns no duplicate on an empty catalog', async () => {
     const client = fakeClient({});
     const out = await findDuplicate(client, normalizedFixture());
@@ -417,12 +478,11 @@ describe('dedupe text helpers', () => {
 // ---------------------------------------------------------------------------
 
 describe('processImages', () => {
-  it('keeps http(s) URLs, first one primary', async () => {
+  it('keeps https URLs, first one primary; http: URLs are dropped', async () => {
+    // Phase 4 (Audit 3): stored images are https-only — an http:
+    // URL is dropped like any other invalid URL, never stored.
     const out = await processImages(['https://example.com/a.jpg', 'http://example.com/b.jpg']);
-    expect(out).toEqual([
-      { url: 'https://example.com/a.jpg', isPrimary: true },
-      { url: 'http://example.com/b.jpg', isPrimary: false },
-    ]);
+    expect(out).toEqual([{ url: 'https://example.com/a.jpg', isPrimary: true }]);
   });
 
   it('drops data: and javascript: URLs (never stored as images)', async () => {
@@ -485,10 +545,17 @@ describe('processImages', () => {
         new Response(new Uint8Array([1, 2, 3, 4]), {
           headers: { 'content-type': 'image/jpeg' },
         })) as unknown as typeof fetch;
+      // Phase 4 (security, M7): the SSRF guard is stubbed — the
+      // real guard does a live DNS lookup and the sandbox resolver
+      // answers every hostname with the egress proxy's CGNAT
+      // address, so it fails closed on hostnames here. The real
+      // guard is exercised with IP literals in
+      // tests/final100-specs-images.test.ts.
       const detailed = await processImagesDetailed(['https://example.com/a.jpg'], {
         uploadToStorage: true,
         storageUploader: uploader,
         fetchFn,
+        isSafeFn: async () => true,
       });
       expect(detailed).toHaveLength(1);
       expect(detailed[0].uploadStatus).toBe('stored');
@@ -690,11 +757,17 @@ vi.mock('@supabase/supabase-js', () => {
   type IngRow = Record<string, unknown>;
   const state = ingestState;
   function chain(table: string) {
+    // Phase 4 (security, M2): the GTIN/slug dedupe legs now use
+    // `.limit(2)` + await (not `.maybeSingle()`), so the fake's
+    // `then` must answer the same match the old `maybeSingle`
+    // did — keyed by the recorded eq filter, not unconditionally.
+    let lastEq: { column: string; value: unknown } | null = null;
     const q: Record<string, unknown> = {
       select() {
         return q;
       },
-      eq() {
+      eq(column: string, value: unknown) {
+        lastEq = { column, value };
         return q;
       },
       neq() {
@@ -747,7 +820,15 @@ vi.mock('@supabase/supabase-js', () => {
         return q;
       },
       then(onF: (v: { data: IngRow[]; error: null }) => unknown) {
-        return Promise.resolve({ data: [], error: null }).then(onF);
+        // Phase 4 (M2): the dedupe legs await the chain — answer
+        // from the recorded eq filter, mirroring maybeSingle.
+        let data: IngRow[] = [];
+        if (table === 'products' && lastEq?.column === 'gtin' && state.gtinMatchId) {
+          data = [{ id: state.gtinMatchId }];
+        } else if (table === 'products' && lastEq?.column === 'slug' && state.slugMatchId) {
+          data = [{ id: state.slugMatchId }];
+        }
+        return Promise.resolve({ data, error: null }).then(onF);
       },
     };
     return q;

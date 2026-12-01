@@ -23,6 +23,13 @@ const macbook: ProductSeoData = {
   gtin: null,
   confidenceScore: 95,
   lowestPrice: 999,
+  // H-06 Task 2 — the Offer renders only when the price's
+  // currency is RECORDED (not assumed): this fixture carries a
+  // recorded USD currency, so the offers block renders while
+  // fresh. A price with no recorded currency emits no Offer at
+  // all (see the dedicated suppression test below).
+  priceCurrency: 'USD',
+  priceCurrencyAssumed: false,
   priceValidUntil: null,
   inStock: true,
   averageRating: 0,
@@ -168,6 +175,23 @@ describe('buildProductJsonLd', () => {
       inStock: null,
     });
     expect(product.offers).toBeUndefined();
+  });
+
+  it('omits offers when the price has no recorded currency (H-06)', () => {
+    // A price with no recorded currency — or an assumed one —
+    // must never render as an Offer with a guessed currency: the
+    // block is omitted entirely, even while the price is fresh.
+    const { product: noCurrency } = productNode({
+      ...macbook,
+      priceCurrency: undefined,
+      priceCurrencyAssumed: undefined,
+    });
+    expect(noCurrency.offers).toBeUndefined();
+    const { product: assumed } = productNode({
+      ...macbook,
+      priceCurrencyAssumed: true,
+    });
+    expect(assumed.offers).toBeUndefined();
   });
 
   it('never emits an aggregate rating with zero reviews', () => {

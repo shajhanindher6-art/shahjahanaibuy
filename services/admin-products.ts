@@ -5,8 +5,19 @@
  * and /admin/products/review (duplicate candidates, missing specs,
  * image status, price history). All functions take the service-role
  * client — the pages run under /admin/layout.tsx (server-side admin
- * guard) and the API routes under requireAdmin, so there is no
- * second auth check here; this module does no auth of its own.
+ * guard) and the API routes under requireAdmin — AND, since Task 12
+ * (F6/H-6), every admin-only function ALSO re-verifies the admin
+ * itself: each takes a required `opts: AdminServiceOptions` and
+ * calls `assertAdminServiceAccess` before touching any table, so
+ * a route/page guard regression (or a future unguarded caller)
+ * cannot reach the data. The check re-reads the live role from
+ * the database on every call, so a revoked admin is denied
+ * immediately. The three exceptions are deliberate:
+ * `getProductQualityContexts` is a shared read (the public
+ * product page calls it with its session client, RLS-filtered);
+ * the three validators are pure (no database access); and
+ * `scanDuplicateCandidates` is internal (covered by the
+ * `listDuplicateCandidates` gate that calls it).
  *
  * Differences from the public reader (services/products.ts):
  * - NO published-only filter: pending / rejected rows are visible
@@ -65,6 +76,8 @@ import {
   validateSpecEntries,
   type SpecEntryInput,
 } from '@/lib/spec-templates';
+import { escapeLike } from './admin';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 import type {
   DuplicateCandidate as SweepCandidate,
   DuplicateSweepProduct,
@@ -256,8 +269,11 @@ export function productMatchesQualityFilters(
 
 export async function listAdminProducts(
   supabase: AnySupabaseClient,
-  options: ListAdminProductsOptions = {}
+  options: ListAdminProductsOptions = {},
+  opts: AdminServiceOptions
 ): Promise<ListAdminProductsResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const page = Math.max(1, options.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 20));
   const offset = (page - 1) * pageSize;
@@ -303,7 +319,10 @@ export async function listAdminProducts(
       query = query.eq('price_verification_status', verificationFilter);
     }
     if (search) {
-      const term = search.replace(/[%_,]/g, '');
+      // Phase 4 (security, L4): escapeLike, not strip — a literal
+      // `%`, `_` or `\` in the term must stay literal, never
+      // become a LIKE wildcard.
+      const term = escapeLike(search);
       query = query.or(
         `name.ilike.%${term}%,description.ilike.%${term}%,brand.ilike.%${term}%,category.ilike.%${term}%`
       );
@@ -335,7 +354,9 @@ export async function listAdminProducts(
       query = query.eq('price_verification_status', verificationFilter);
     }
     if (search) {
-      const term = search.replace(/[%_,]/g, '');
+      // Phase 4 (security, L4): escapeLike, not strip — see the
+      // paged query above.
+      const term = escapeLike(search);
       query = query.or(
         `name.ilike.%${term}%,description.ilike.%${term}%,brand.ilike.%${term}%,category.ilike.%${term}%`
       );
@@ -450,8 +471,11 @@ export interface GetAdminProductResult {
 
 export async function getAdminProductById(
   supabase: AnySupabaseClient,
-  id: string
+  id: string,
+  opts: AdminServiceOptions
 ): Promise<GetAdminProductResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const runQuery = async (withNewColumns: boolean) => {
     const columns: string = withNewColumns ? ADMIN_PRODUCT_COLUMNS : ADMIN_PRODUCT_COLUMNS_LEGACY;
     return (await supabase
@@ -680,8 +704,11 @@ export interface UpdateAdminProductResult {
 export async function updateAdminProduct(
   supabase: AnySupabaseClient,
   id: string,
-  patch: AdminProductPatch
+  patch: AdminProductPatch,
+  opts: AdminServiceOptions
 ): Promise<UpdateAdminProductResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const dbPatch: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() };
     const { data, error } = (await supabase
@@ -726,27 +753,80 @@ export interface DeleteAdminProductResult {
   error?: string;
 }
 
-/** Soft delete: sets deleted_at. Never hard-deletes a catalog row. */
+/** Soft delete: sets deleted_at. Never hard-deletes a catalog row.
+ *
+ * Phase 2 (orphan prevention, 2026-11-24): the soft-delete cascade
+ * lives here, in the service layer — no ON DELETE policy can fix
+ * soft-delete, because the FK never fires on a `deleted_at` update.
+ * The product's `merchant_products` rows are soft-deleted in the
+ * same operation with the SAME `deleted_at` timestamp, so a listing
+ * of a soft-deleted product is excluded from every product-keyed
+ * reader (they all filter `.is('deleted_at', null)`) at the same
+ * instant the product disappears. The cascade is idempotent: a
+ * re-delete of an already soft-deleted product re-runs the listing
+ * cascade instead of reporting "not found", so a partially failed
+ * first attempt can be retried. If the listing update itself
+ * fails, the failure is LOUD (ok:false) — the product row is
+ * already soft-deleted at that point, and the error message says
+ * so and tells the admin to re-delete to retry the cascade.
+ */
 export async function deleteAdminProduct(
   supabase: AnySupabaseClient,
-  id: string
+  id: string,
+  opts: AdminServiceOptions
 ): Promise<DeleteAdminProductResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
-    const { data, error } = (await supabase
+    const nowIso = new Date().toISOString();
+    const { data: existing, error: lookupError } = (await supabase
       .from('products')
-      .update({ deleted_at: new Date().toISOString() })
+      .select('id, deleted_at')
       .eq('id', id)
-      .is('deleted_at', null)
-      .select('id')
       .maybeSingle()) as unknown as {
-      data: { id: string } | null;
+      data: { id: string; deleted_at?: string | null } | null;
       error: { code?: string; message: string } | null;
     };
-    if (error) {
-      logger.warn('deleteAdminProduct: delete failed', { error: error.message });
-      return { ok: false, error: error.message };
+    if (lookupError) {
+      logger.warn('deleteAdminProduct: lookup failed', { error: lookupError.message });
+      return { ok: false, error: lookupError.message };
     }
-    if (!data) return { ok: false, error: 'Product not found.' };
+    if (!existing) return { ok: false, error: 'Product not found.' };
+    if (!existing.deleted_at) {
+      // Bare update (no .select()): the pre-check above already
+      // proved the row exists and is live. A concurrent delete
+      // racing between the check and this update leaves the row
+      // soft-deleted either way, so the matched-row count is not
+      // needed — only the error matters.
+      const { error } = (await supabase
+        .from('products')
+        .update({ deleted_at: nowIso })
+        .eq('id', id)
+        .is('deleted_at', null)) as unknown as {
+        error: { code?: string; message: string } | null;
+      };
+      if (error) {
+        logger.warn('deleteAdminProduct: delete failed', { error: error.message });
+        return { ok: false, error: error.message };
+      }
+    }
+    const { error: listingsError } = (await supabase
+      .from('merchant_products')
+      .update({ deleted_at: nowIso })
+      .eq('product_id', id)
+      .is('deleted_at', null)) as unknown as {
+      error: { code?: string; message: string } | null;
+    };
+    if (listingsError) {
+      logger.error('deleteAdminProduct: listing cascade failed', {
+        error: listingsError.message,
+        productId: id,
+      });
+      return {
+        ok: false,
+        error: `Product soft-deleted, but its merchant listings could not be soft-deleted: ${listingsError.message}. Re-delete to retry the listing cascade.`,
+      };
+    }
     return { ok: true };
   } catch (err) {
     logger.error('deleteAdminProduct: unexpected error', { error: String(err) });
@@ -778,8 +858,11 @@ export interface AdminSpecView {
 export async function listProductSpecsForAdmin(
   supabase: AnySupabaseClient,
   productId: string,
-  category: string | null | undefined
+  category: string | null | undefined,
+  opts: AdminServiceOptions
 ): Promise<AdminSpecView> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const { specs, attributionMissing, error } = await listProductSpecsWithAttribution(
     supabase,
     productId
@@ -906,8 +989,11 @@ export async function correctProductSpecsForAdmin(
   productId: string,
   category: string | null | undefined,
   correction: { entries: SpecEntryInput[]; deleteKeys: string[]; source: string | null },
-  verifiedBy: string | null
+  verifiedBy: string | null,
+  opts: AdminServiceOptions
 ): Promise<CorrectProductSpecsResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   let replacedKeys: string[] = [];
   let attributionMissing = false;
   if (correction.entries.length > 0) {
@@ -1252,8 +1338,11 @@ export async function scanDuplicateCandidates(
 
 export async function listDuplicateCandidates(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListDuplicateCandidatesResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   // Prefer the pipeline helper (services/pipeline/deduplication.ts
   // §12 #9): it is a PURE sweep over a product list — call it with
   // the rows, never with the client. The dynamic import is
@@ -1317,8 +1406,11 @@ export interface ListMissingSpecsResult {
 /** Products with zero stored product_attributes rows. */
 export async function listProductsMissingSpecs(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListMissingSpecsResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data: products, error: productsError } = await supabase
       .from('products')
@@ -1385,8 +1477,11 @@ export interface ListProductImageStatusOptions {
 export async function listProductImageStatus(
   supabase: AnySupabaseClient,
   limit = 50,
-  options: ListProductImageStatusOptions = {}
+  options: ListProductImageStatusOptions = {},
+  opts: AdminServiceOptions
 ): Promise<ListProductImageStatusResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data: products, error: productsError } = await supabase
       .from('products')
@@ -1487,8 +1582,11 @@ export interface ListSpecCompletenessResult {
  */
 export async function listSpecCompleteness(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListSpecCompletenessResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data: products, error: productsError } = await supabase
       .from('products')
@@ -1550,8 +1648,11 @@ export interface CategoriesWithoutTemplatesResult {
  * live distinct product categories.
  */
 export async function listCategoriesMissingSpecTemplates(
-  supabase: AnySupabaseClient
+  supabase: AnySupabaseClient,
+  opts: AdminServiceOptions
 ): Promise<CategoriesWithoutTemplatesResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data: products, error } = await supabase
       .from('products')
@@ -1608,8 +1709,11 @@ export interface GetAdminProductPriceHistoryResult {
 export async function getAdminProductPriceHistory(
   supabase: AnySupabaseClient,
   productId: string,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<GetAdminProductPriceHistoryResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     // FINAL 100% (F-P1-15 / F-P1-30) — staged 42703 retry, the
     // same pattern as the product reads: try the provenance /
@@ -1682,8 +1786,11 @@ export interface ListProductsPriceHistorySummaryResult {
  *  (no history), never an omitted row. */
 export async function listProductsPriceHistorySummary(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListProductsPriceHistorySummaryResult> {
+  // Task 12 (F6/H-6): re-verify the admin before touching any table.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data: products, error: productsError } = await supabase
       .from('products')

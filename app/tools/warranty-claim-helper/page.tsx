@@ -255,7 +255,7 @@ export default function WarrantyClaimsPage() {
                                 <a
                                   href={item.checklist.retailerContact.websiteUrl}
                                   target="_blank"
-                                  rel="noreferrer"
+                                  rel="nofollow sponsored noreferrer"
                                   className="underline"
                                 >
                                   {item.checklist.retailerContact.websiteUrl}

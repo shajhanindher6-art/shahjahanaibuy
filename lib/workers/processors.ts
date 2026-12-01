@@ -15,6 +15,8 @@
 import { getProviderRegistry, callProviderSearch, callProviderFetch } from '@/services/providers';
 import { isNonRetryableProviderError } from '@/services/providers/errors';
 import { ingestBatch, validateRawProduct, type ValidatedRawProduct } from '@/services/pipeline';
+import { writePipelineMerchantListing } from '@/services/pipeline/merchant-products-writer';
+import { shouldSkipBestBuyFetch } from '@/lib/bestbuy-terms';
 import { recordDataSourceSync } from '@/services/data-sources';
 import { invalidateCache, cacheKey } from '@/lib/cache';
 import { invalidateAiForProduct } from '@/lib/cache/ai-invalidation';
@@ -31,7 +33,19 @@ import {
 } from '@/services/visual-search';
 import { logger } from '@/lib/config/logger';
 import { EXCLUDED_SLUGS } from '@/lib/public-products';
-import type { AiAnalyzeJobData, JobDefinition, JobResult } from './types';
+import type {
+  AiAnalyzeJobData,
+  CacheInvalidateJobData,
+  DataSyncJobData,
+  ImageProcessJobData,
+  JobDefinition,
+  JobResult,
+  PriceRefreshJobData,
+  PriceUpdateJobData,
+  ProductFetchJobData,
+  ProductSearchJobData,
+  ProductValidateJobData,
+} from './types';
 // Section 19, Phase 1 (§12 #8) — recordProviderHealth had zero
 // live callers; the price.refresh processor reports each provider
 // fetch here (best-effort, never throws).
@@ -228,15 +242,31 @@ export async function recordProcessorPricePoint(
  * Lazily create a Supabase service-role client for use inside processors.
  * Uses dynamic imports so that webpack does not try to bundle the
  * service-role key into the browser bundle.
+ *
+ * FAILS LOUD when SUPABASE_SERVICE_ROLE_KEY is not configured —
+ * the anon key is never a substitute: under RLS it would see zero
+ * rows and the write would be silently lost (same design as
+ * `createSupabaseServiceClient` in lib/supabase/service.ts and
+ * `getServiceRoleClient` in lib/workers/queue.ts). The key is read
+ * at call time (process.env first, then the env snapshot, so the
+ * live value wins over a stale import-time snapshot — identical
+ * in production, where the vars never change after import) so tests can
+ * stub it per-file without a global setup change that would break
+ * the tests pinning the key as unset
+ * (tests/compare-prices.test.ts). Direct callers throw the error
+ * (the job fails visibly); the two health-report call sites
+ * already try/catch and treat a throw as "no client".
  */
 async function getServiceClient() {
   const { createClient } = await import('@supabase/supabase-js');
   const { env } = await import('@/lib/config/env');
-  const supabase = createClient(
-    env.supabaseUrl,
-    env.supabaseServiceRoleKey ?? env.supabaseAnonKey,
-    { auth: { persistSession: false } }
-  );
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? env.supabaseServiceRoleKey;
+  if (!serviceKey) {
+    throw new Error(
+      'SUPABASE_SERVICE_ROLE_KEY is not configured; refusing to run processors as anon'
+    );
+  }
+  const supabase = createClient(env.supabaseUrl, serviceKey, { auth: { persistSession: false } });
   return supabase;
 }
 
@@ -247,7 +277,7 @@ async function getServiceClient() {
 async function processProductFetch(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as ProductFetchJobData;
   const query: string = data.query;
   const retailerSlug: string | undefined = data.retailerSlug;
   const limit: number = data.limit ?? 50;
@@ -375,7 +405,7 @@ async function processProductFetch(
 async function processProductSearch(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as ProductSearchJobData;
   const query: string = data.query;
   const retailerSlug: string | undefined = data.retailerSlug;
   const limit: number = data.limit ?? 50;
@@ -448,7 +478,7 @@ async function processProductSearch(
 async function processPriceUpdate(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as PriceUpdateJobData;
 
   const supabase = await getServiceClient();
   // FINAL 100% (W3, F-P1-33) — this used to write a raw
@@ -505,7 +535,7 @@ async function processPriceUpdate(
 async function processPriceRefresh(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as PriceRefreshJobData;
   const productId: string = data.productId;
   const retailerId: string | undefined = data.retailerId;
 
@@ -536,7 +566,28 @@ async function processPriceRefresh(
   // price record no new history row (dedupe), but they are still
   // successful fetches: they count toward `success` below.
   let duplicatesSkipped = 0;
+  // Phase 3 (G10) — ISO time of the latest successful provider
+  // fetch in this job. The JobResult contract carries it so the
+  // caller can stamp the verification at the real check time,
+  // never at processing time. Null until a fetch succeeds.
+  let latestFetchedAt: string | null = null;
+  // Phase 3 (G2) — merchant-listing writes per job, for the
+  // result metadata (a skip is also reported in errors[]).
+  let listingsWritten = 0;
+  let listingsSkipped = 0;
+  // Phase 3 (Best Buy terms) — sources served from a valid cache
+  // instead of a fresh fetch.
+  let cacheHits = 0;
   const errors: string[] = [];
+  // Phase 4 (perf) — retailer lookups are memoised per job: many
+  // sources share one retailer, and the lookup below used to run
+  // once per source (N+1). A null entry is cached too, so a
+  // missing retailer is also looked up only once. The query shape
+  // (maybeSingle) is unchanged, so existing fakes keep working.
+  const retailerById = new Map<
+    string,
+    { slug: string; country?: string | null } | null
+  >();
   // Sections 21–25, Stage D (item 4) — price points recorded
   // with the currency explicitly assumed as USD because the
   // provider reported no usable currency (see the insert below).
@@ -563,15 +614,45 @@ async function processPriceRefresh(
     // Look up the retailer slug for the fetch request (and its
     // recorded country — the region fallback for the history
     // row, migration 072; the country is recorded verbatim,
-    // never guessed).
-    const { data: retailer } = await supabase
-      .from('retailers')
-      .select('slug, country')
-      .eq('id', source.retailer_id)
-      .maybeSingle();
+    // never guessed). Memoised per job (see retailerById above).
+    let retailer: { slug: string; country?: string | null } | null;
+    if (retailerById.has(source.retailer_id)) {
+      retailer = retailerById.get(source.retailer_id) ?? null;
+    } else {
+      const { data } = await supabase
+        .from('retailers')
+        .select('slug, country')
+        .eq('id', source.retailer_id)
+        .maybeSingle();
+      retailer = (data as { slug: string; country?: string | null } | null) ?? null;
+      retailerById.set(source.retailer_id, retailer);
+    }
 
     if (!retailer) {
       errors.push(`Retailer not found for source ${source.id}`);
+      continue;
+    }
+
+    // Phase 3 (Best Buy terms) — a cached Best Buy response is
+    // usable for 72 hours: when the last fetch is that fresh the
+    // API is not called again. The cache-hit counts as a
+    // successful refresh of the source (the price is current per
+    // the terms) with the ORIGINAL fetch time as its observation
+    // time — never "now". No history point is recorded (nothing
+    // new was observed) and no listing is rewritten (the row
+    // already carries it). Unknown last_fetched_at counts as
+    // expired, so the fetch proceeds.
+    if (
+      shouldSkipBestBuyFetch(
+        retailer.slug,
+        (source.last_fetched_at as string | null | undefined) ?? null
+      )
+    ) {
+      touchProvider(provider.key, true);
+      processed += 1;
+      cacheHits += 1;
+      const cachedAt = source.last_fetched_at as string;
+      if (!latestFetchedAt || cachedAt > latestFetchedAt) latestFetchedAt = cachedAt;
       continue;
     }
 
@@ -665,6 +746,14 @@ async function processPriceRefresh(
     };
 
     // Record the new price point.
+    // Phase 3 (G10) — the fetch time for this source is the fetch
+    // start: the same observation time the price-history point
+    // below carries via `observedAt`. A validated fetch is an
+    // observation even when the point turns out to be a duplicate
+    // re-fetch, so the latest successful fetch time is tracked
+    // for the JobResult contract — never the processing time.
+    const fetchedAt = new Date(fetchStart).toISOString();
+    if (!latestFetchedAt || fetchedAt > latestFetchedAt) latestFetchedAt = fetchedAt;
     // Sections 21–25, Stage D (item 4) — the currency is
     // recorded explicitly: a provider row with no usable currency
     // is recorded as USD *and counted* as assumed (see
@@ -730,10 +819,51 @@ async function processPriceRefresh(
       }
     }
 
+    // Phase 3 (G2) — the merchant listing itself. The history
+    // point above is not a listing: without this write the
+    // product has a fresh price point and no merchant_products
+    // row, and the verification gate can never pass for it. The
+    // writer validates SKU/URL/price/currency and upserts the
+    // (merchant, product) row with the fetch-time stamp. A skip
+    // is reported in errors[] (and surfaces as a gate refusal
+    // downstream) but never fails the fetch that succeeded.
+    //
+    // Phase 4 (security, H3): the writer gets the RAW provider
+    // currency — null when the provider reported none — NOT the
+    // assumed USD the history point records. Passing the assumed
+    // code let an unvalidated currency be stamped 'verified' as
+    // USD on the listing row. The writer skips an unknown/null
+    // currency (reason 'unknown-currency'); the history point
+    // above keeps the assumed flag in its metadata.
+    const listingResult = await writePipelineMerchantListing(supabase, {
+      productId,
+      retailerId: source.retailer_id,
+      retailerSlug: retailer.slug,
+      sku: source.external_id ?? null,
+      url: fresh.url ?? null,
+      price: fresh.price,
+      currency: providerCurrency,
+      availability: fresh.availability ?? null,
+      fetchedAt,
+    });
+    if (listingResult.outcome === 'inserted' || listingResult.outcome === 'updated') {
+      listingsWritten += 1;
+    } else {
+      listingsSkipped += 1;
+      errors.push(
+        `Merchant listing not written for source ${source.id}: ${listingResult.reason ?? 'skipped'}`
+      );
+    }
+
     // Update the source's last_fetched_at.
+    // Phase 4 (security, L1): record the FETCH time (fetchedAt,
+    // computed when the fetch started), not processing time. The
+    // 72h Best Buy cache window and the cache-hit latestFetchedAt
+    // both read this column — stamping loop-end time inflates how
+    // fresh the fetch looks after a slow fetch.
     await supabase
       .from('product_sources')
-      .update({ last_fetched_at: new Date().toISOString() })
+      .update({ last_fetched_at: fetchedAt })
       .eq('id', source.id);
   }
 
@@ -760,7 +890,17 @@ async function processPriceRefresh(
     success: processed > 0 || duplicatesSkipped > 0,
     processed,
     errors: errors.length > 0 ? errors : undefined,
-    metadata: { currencyAssumedUsd, duplicatesSkipped },
+    // Phase 3 (G10) — the actual fetch time, when any fetch
+    // succeeded. Absent when no fetch succeeded: the caller must
+    // not stamp a verification from a result without one.
+    ...(latestFetchedAt ? { fetchedAt: latestFetchedAt } : {}),
+    metadata: {
+      currencyAssumedUsd,
+      duplicatesSkipped,
+      listingsWritten,
+      listingsSkipped,
+      cacheHits,
+    },
   };
 }
 
@@ -771,7 +911,7 @@ async function processPriceRefresh(
 async function processProductValidate(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as ProductValidateJobData;
   const productId: string | undefined = data.productId;
   const batchSize: number = data.batchSize ?? 100;
 
@@ -829,7 +969,7 @@ async function processProductValidate(
 async function processCacheInvalidate(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as CacheInvalidateJobData;
   const pattern: string = data.pattern;
 
   // The cache layer exposes prefix-based invalidation. Convert a glob-style
@@ -857,7 +997,7 @@ async function processCacheInvalidate(
 async function processDataSync(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as DataSyncJobData;
   const dataSourceId: string = data.dataSourceId;
 
   const supabase = await getServiceClient();
@@ -902,7 +1042,7 @@ async function processDataSync(
 async function processImageProcess(
   job: JobDefinition
 ): Promise<JobResult> {
-  const data = job.data as any;
+  const data = job.data as ImageProcessJobData;
   const productId: string = data.productId;
   const imageUrls: string[] | undefined = data.imageUrls;
 

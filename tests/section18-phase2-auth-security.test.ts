@@ -271,8 +271,10 @@ describe('Item 4 — recovery session is checked before the reset form', () => {
     expect(getRecoverySessionState({ isLoading: false, user: { id: 'u1' } })).toBe('valid');
   });
 
-  it('callback page shows the expired message + a /forgot-password link', () => {
-    const src = read('app/auth/callback/page.tsx');
+  it('recovery page shows the expired message + a /forgot-password link', () => {
+    // Repair Agent C (D1/D6): the recovery branches moved from the
+    // deleted app/auth/callback/page.tsx to app/auth/recovery/page.tsx.
+    const src = read('app/auth/recovery/page.tsx');
     expect(src).toContain('getRecoverySessionState');
     expect(src).toContain('RECOVERY_LINK_EXPIRED_MESSAGE');
     expect(src).toContain("href=\"/forgot-password\"");
@@ -281,9 +283,16 @@ describe('Item 4 — recovery session is checked before the reset form', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Item 6 — email_confirmed_at dashboard check (audit §1 #56)
+// Item 6 — email_confirmed_at check (audit §1 #56), as reworked by the
+// instant-signup task: the predicate still decides WHO is unconfirmed,
+// but it no longer drives a blocking dashboard redirect. It now drives
+// the non-blocking reminder banner (components/dashboard/
+// email-verification-reminder.tsx), and the server-side
+// requireVerifiedEmail gate (lib/api/middleware.ts) on sensitive
+// routes. The predicate tests below are unchanged; only the wiring
+// test reflects the new home of the check.
 // ---------------------------------------------------------------------------
-describe('Item 6 — unconfirmed email/password users go to /verify-email', () => {
+describe('Item 6 — unconfirmed email/password users see a reminder, not a redirect', () => {
   const emailUnconfirmed = {
     email_confirmed_at: null,
     app_metadata: { provider: 'email' },
@@ -322,11 +331,18 @@ describe('Item 6 — unconfirmed email/password users go to /verify-email', () =
     expect(shouldRedirectToVerifyEmail(emailUnconfirmed, { skipped: true })).toBe(false);
   });
 
-  it('dashboard layout wires the check; verify-email skip sets the cookie', () => {
+  it('dashboard layout renders the reminder instead of redirecting; verify-email skip sets the cookie', () => {
     const layout = read('app/dashboard/layout.tsx');
-    expect(layout).toContain('shouldRedirectToVerifyEmail');
-    expect(layout).toContain("redirect('/verify-email')");
-    expect(layout).toContain('VERIFY_SKIP_COOKIE');
+    // Instant signup: no blocking redirect — the reminder banner
+    // (driven by the same predicate) is rendered inside the shell.
+    expect(layout).toContain('EmailVerificationReminder');
+    expect(layout).not.toContain('shouldRedirectToVerifyEmail');
+    expect(layout).not.toContain("redirect('/verify-email')");
+    expect(layout).not.toContain('VERIFY_SKIP_COOKIE');
+    // The reminder itself uses the predicate, so the check still
+    // lives in exactly one place.
+    const reminder = read('components/dashboard/email-verification-reminder.tsx');
+    expect(reminder).toContain('shouldRedirectToVerifyEmail(user)');
     const verify = read('app/verify-email/page.tsx');
     expect(verify).toContain('setVerifySkippedCookie');
     expect(verify).toContain('Skip for now');

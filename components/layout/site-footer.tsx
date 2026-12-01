@@ -15,13 +15,23 @@ import { tFor, type DictKey } from '@/lib/i18n';
 // Compare, Brands), so the whole footer follows the UI language.
 // The brand name "SmartBuy AI" and the copyright line stay
 // English in every language, as a proper name / legal line.
+//
+// Two links below carry a plain English `label` instead of a
+// labelKey: no DictKey exists for "Editorial Policy" or for the
+// /find page, and adding one means a new key in lib/i18n.ts plus
+// all 20 language dicts and the 168-key parity check — outside
+// this change's scope. They render English-only until
+// footerLinkEditorialPolicy / footerLinkFind keys land; switch
+// them to labelKey then. The /owner page stays unlinked on
+// purpose: it is admin-facing, not a public footer destination.
 type FooterGroupKey =
   | 'footerProduct'
   | 'footerCompany'
   | 'footerResources'
   | 'footerTransparency'
   | 'footerLegal';
-const footerLinks: Record<FooterGroupKey, Array<{ href: string; labelKey: DictKey }>> = {
+type FooterLink = { href: string; labelKey: DictKey } | { href: string; label: string };
+const footerLinks: Record<FooterGroupKey, Array<FooterLink>> = {
   footerProduct: [
     { href: '/#features', labelKey: 'navFeatures' },
     // Section 12, chunk C: pricing is a real page now
@@ -46,6 +56,15 @@ const footerLinks: Record<FooterGroupKey, Array<{ href: string; labelKey: DictKe
     { href: '/bundles', labelKey: 'footerLinkBundles' },
     { href: '/gifts', labelKey: 'footerLinkGiftFinder' },
     { href: '/track', labelKey: 'footerLinkTrackPrice' },
+    // Overnight B2: /find ("Find it in 85 stores") is a real page
+    // reachable before only via search / direct URL; plain label
+    // until a footerLinkFind DictKey exists (see note above).
+    { href: '/find', label: 'Find it in 85 stores' },
+    // SEO Batch 2 (H-03): /stores is a real hub page
+    // (app/stores/page.tsx) that was reachable only via the sitemap
+    // or a direct URL — same plain-label treatment as /find until a
+    // footerLinkStores DictKey exists (see note above).
+    { href: '/stores', label: 'All stores' },
   ],
   footerCompany: [
     { href: '/about', labelKey: 'footerLinkAbout' },
@@ -74,6 +93,9 @@ const footerLinks: Record<FooterGroupKey, Array<{ href: string; labelKey: DictKe
     { href: '/extension', labelKey: 'footerLinkBrowserExtension' },
     { href: '/bookmarklet', labelKey: 'footerLinkBookmarklet' },
     { href: '/coming-soon', labelKey: 'footerLinkComingSoon' },
+    // L-05 (SEO audit 2026-11-30): sitemap link — plain label
+    // until a footerLinkSitemap DictKey exists (see note above).
+    { href: '/sitemap.xml', label: 'Sitemap' },
   ],
   footerTransparency: [
     { href: '/methodology', labelKey: 'footerLinkMethodology' },
@@ -93,6 +115,10 @@ const footerLinks: Record<FooterGroupKey, Array<{ href: string; labelKey: DictKe
     { href: '/terms', labelKey: 'footerLinkTermsOfService' },
     { href: '/privacy', labelKey: 'footerLinkPrivacyPolicy' },
     { href: '/cookies', labelKey: 'footerLinkCookiePolicy' },
+    // Overnight B2: the editorial policy is a real page (the
+    // methodology page already links it); plain label until a
+    // footerLinkEditorialPolicy DictKey exists (see note above).
+    { href: '/editorial-policy', label: 'Editorial Policy' },
   ],
 };
 
@@ -130,12 +156,12 @@ export function SiteFooter() {
               <h2 className="mb-3 text-sm font-semibold">{tFor(language, title as DictKey)}</h2>
               <ul className="space-y-2">
                 {links.map((link) => (
-                  <li key={`${link.href}-${link.labelKey}`}>
+                  <li key={`${link.href}-${'labelKey' in link ? link.labelKey : link.label}`}>
                     <Link
                       href={link.href}
                       className="text-sm text-muted-foreground transition-colors hover:text-foreground"
                     >
-                      {tFor(language, link.labelKey)}
+                      {'labelKey' in link ? tFor(language, link.labelKey) : link.label}
                     </Link>
                   </li>
                 ))}

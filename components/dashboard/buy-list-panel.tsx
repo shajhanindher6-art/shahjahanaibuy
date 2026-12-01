@@ -116,7 +116,7 @@ export function BuyListPanel({
                 <div className="flex shrink-0 items-center gap-2">
                   {buyHref ? (
                     <Button asChild>
-                      <a href={buyHref} target="_blank" rel="noopener noreferrer">
+                      <a href={buyHref} target="_blank" rel="nofollow sponsored noopener noreferrer">
                         Buy at retailer
                       </a>
                     </Button>

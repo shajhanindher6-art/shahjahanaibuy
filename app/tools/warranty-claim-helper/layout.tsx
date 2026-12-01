@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI Warranty Claim Helper — SmartBuy AI',
+  title: 'AI Warranty Claim Helper',
   description: 'Your Receipt Vault items, each with a claim checklist — the documents to gather, the retailer or brand contact, and the steps — plus a reminder before the warranty expires.',
   alternates: {
     canonical: `${appConfig.url}/tools/warranty-claim-helper`,

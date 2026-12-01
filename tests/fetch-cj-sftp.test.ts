@@ -31,6 +31,17 @@ describe('pickLatestFeedFile', () => {
     expect(pickLatestFeedFile(entries)?.name).toBe('DHGate-shopping-20261121.zip');
   });
 
+  it('matches the 22 Nov 2026 export and picks it as newest', () => {
+    // Phase 1 (2026-11-22): CJ's second DHGate export is
+    // DHGate-shopping-20261122.zip — the fetcher glob must match it,
+    // and pickLatestFeedFile must prefer it over the 21 Nov file.
+    const entries: FeedListing[] = [
+      { ...base, name: 'DHGate-shopping-20261121.zip', modifyTime: 1000 },
+      { ...base, name: 'DHGate-shopping-20261122.zip', modifyTime: 1100 },
+    ];
+    expect(pickLatestFeedFile(entries)?.name).toBe('DHGate-shopping-20261122.zip');
+  });
+
   it('ignores directories and non-matching names', () => {
     const entries: FeedListing[] = [
       { type: 'd', name: 'DHGate-shopping-20261121.zip', modifyTime: 9999, size: 0 },

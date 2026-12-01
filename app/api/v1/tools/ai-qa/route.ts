@@ -33,6 +33,7 @@ import {
   answerAiQuestion,
   fetchAiQaContext,
 } from '@/lib/ai-product-qa';
+import { validateBody, aiQaSchema } from '@/lib/api/validation';
 
 import { logApiError } from '@/lib/api/error-logging';
 const AI_QA_LIMIT = 20;
@@ -48,8 +49,16 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const slug = typeof body?.slug === 'string' ? body.slug.trim() : '';
-    const question = typeof body?.question === 'string' ? body.question.trim() : '';
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). The route's
+    // own checks below keep their messages (slug required, question
+    // 3–1000 chars — the schema caps at 2000, looser on purpose).
+    const validation = validateBody(aiQaSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const slug = typeof validation.data.slug === 'string' ? validation.data.slug.trim() : '';
+    const question = typeof validation.data.question === 'string' ? validation.data.question.trim() : '';
 
     if (!slug) return badRequest('slug is required');
     if (question.length < 3) {

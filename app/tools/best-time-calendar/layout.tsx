@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Best time to buy — SmartBuy AI',
+  title: 'Best time to buy',
   description: 'For each category, the months when recorded prices were lowest — from real recorded price history only. Ranges, not exact dates, and no future price is promised.',
   alternates: {
     canonical: `${appConfig.url}/tools/best-time-calendar`,

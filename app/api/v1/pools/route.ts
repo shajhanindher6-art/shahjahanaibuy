@@ -55,8 +55,12 @@ const POOL_SELECT_BASE =
 
 /** Normalize one pool row for the client (camelCase, nulls for missing v2/v3 fields). */
 function normalizePool(p: Record<string, unknown>): Record<string, unknown> {
+  // B5: creator_id is a member UUID and is never exposed — the
+  // list UI (components/pools/smart-pool.tsx) only renders counts
+  // and progress, and no consumer reads the creator id.
+  const { creator_id: _creatorId, ...rest } = p;
   return {
-    ...p,
+    ...rest,
     city: typeof p.city === 'string' && p.city ? p.city : null,
     shippingEstimateUsd:
       typeof p.shipping_estimate_usd === 'number' ? p.shipping_estimate_usd : null,

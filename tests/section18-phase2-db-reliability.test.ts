@@ -22,7 +22,9 @@
  *   text brand/category columns (functional ingestProduct test
  *   with a mocked Supabase client).
  */
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -33,6 +35,20 @@ import {
 import { checkPriceAlerts } from '@/services/alert-checker';
 import { createDurableQuotaStore, createMemoryQuotaStore } from '@/lib/api-quota';
 import { processWebhookEvent } from '@/services/stripe';
+
+// B1 (Repair Agent B): the mocked Supabase client is built with the
+// service-role key — ingestion/processors fail loud without one, so
+// these tests set a placeholder key. The key is never used against a
+// real database (createClient is mocked in each file).
+// Serial-run isolation (auth audit B1): this placeholder must not
+// leak to later files in the single-fork run — restore the previous
+// value (usually unset) when this file finishes.
+const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= 'test-service-role-key';
+afterAll(() => {
+  if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+});
 
 // ---------------------------------------------------------------------------
 // Migration SQL text
@@ -444,8 +460,7 @@ describe('item 20 — quota atomic increment via RPC', () => {
   it('uses the RPC when present: count comes from the function, no legacy reads', async () => {
     const ledger = new FakeRpcLedger();
     const store = createDurableQuotaStore({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      serviceClient: ledger as any,
+      serviceClient: ledger as unknown as SupabaseClient,
     });
     const now = new Date('2026-11-12T10:00:00.000Z');
     expect((await store.checkAndIncrement('key:aaaa', 2, 'free', now)).used).toBe(1);
@@ -461,8 +476,7 @@ describe('item 20 — quota atomic increment via RPC', () => {
     ledger.rpcError = { code: '42883', message: 'function increment_api_key_usage does not exist' };
     const store = createDurableQuotaStore({
       fallback: createMemoryQuotaStore(),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      serviceClient: ledger as any,
+      serviceClient: ledger as unknown as SupabaseClient,
     });
     const now = new Date('2026-11-12T10:00:00.000Z');
     expect((await store.checkAndIncrement('key:bbbb', 5, 'free', now)).used).toBe(1);
@@ -514,8 +528,7 @@ describe('item 21 — webhook 23505 is already-processed, not a 500', () => {
     });
     await expect(
       processWebhookEvent(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client as any,
+        client as unknown as AnySupabaseClient,
         { id: 'evt_test_dup', type: 'customer.subscription.updated', data: {} }
       )
     ).resolves.toBeUndefined();
@@ -528,8 +541,7 @@ describe('item 21 — webhook 23505 is already-processed, not a 500', () => {
     });
     await expect(
       processWebhookEvent(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client as any,
+        client as unknown as AnySupabaseClient,
         { id: 'evt_test_err', type: 'customer.subscription.updated', data: {} }
       )
     ).rejects.toThrow('Failed to record webhook event evt_test_err');

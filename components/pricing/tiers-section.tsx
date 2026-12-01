@@ -4,7 +4,8 @@
  * Free / Premium / Family / Team, rendered from lib/tiers.ts.
  * Premium's $9.99/month label is the PLANNED price, not a live
  * charge (Section 15 P2-5: priceStatus 'planned' in lib/tiers.ts
- * — payments are not live yet, Stripe is in test mode). Family's
+ * — payments are not live yet; Stripe is in test mode only when a
+ * key is configured, and no key is set today). Family's
  * price is "To be announced" (owner decision pending — never an
  * invented number) and Team is custom/contact sales. The section
  * also states the price-lock guarantee and concierge honestly:
@@ -54,7 +55,16 @@ export function TiersSection() {
                 {tier.features.map((feature) => (
                   <li key={feature} className="flex items-start gap-2">
                     <span aria-hidden="true" className="text-green-600">✓</span>
-                    <span>{feature}</span>
+                    {/* Price-lock is dormant until Stripe is
+                        configured (lib/price-lock.ts): the feature
+                        label itself says so while that holds, so
+                        the bullet is never read as a live
+                        guarantee. */}
+                    <span>
+                      {feature.startsWith('Price-lock guarantee') && !priceLock.stripeConfigured
+                        ? `${feature} (starts once Stripe is configured)`
+                        : feature}
+                    </span>
                   </li>
                 ))}
               </ul>

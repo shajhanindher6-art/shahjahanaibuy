@@ -80,6 +80,53 @@ export async function requireAdmin(request: NextRequest): Promise<
 }
 
 /**
+ * Requires an authenticated session AND a confirmed email address.
+ * Same return shape as requireAuth ({ userId } | { error }), so a
+ * route swaps one call for the other.
+ *
+ * Instant signup (Task: optional email verification) means an
+ * unverified user CAN hold a session for normal permitted access —
+ * so session-only auth is no longer enough for destructive or
+ * financial actions. This gate keeps those actions protected:
+ * account deletion, Stripe checkout/portal, subscription changes,
+ * and personal-data export all require email_confirmed_at to be
+ * set. It reads the server-verified session (getUser), never a
+ * client claim. OAuth users pass when their provider confirmed
+ * the email (Google sets email_confirmed_at); an email/password
+ * user passes only after clicking the confirmation link (or after
+ * the owner enables autoconfirm, which confirms at signup).
+ * Fail closed: no session → 401; unconfirmed → 403 with a
+ * message that tells the user exactly what to do.
+ */
+export async function requireVerifiedEmail(request: NextRequest): Promise<
+  { userId: string } | { error: ReturnType<typeof unauthorized> | ReturnType<typeof forbidden> | ReturnType<typeof internalError> }
+> {
+  try {
+    const supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return { error: unauthorized('Authentication required') };
+    }
+
+    if (!user.email_confirmed_at) {
+      return {
+        error: forbidden(
+          'Please verify your email before continuing. Check your inbox for the verification link, or resend it from your dashboard.'
+        ),
+      };
+    }
+
+    return { userId: user.id };
+  } catch {
+    logger.error('requireVerifiedEmail failed', { path: request.nextUrl.pathname });
+    return { error: internalError('Authentication check failed') };
+  }
+}
+
+/**
  * Best-effort client IP for rate-limit buckets. Prefer `x-real-ip`:
  * Vercel sets it to the true connecting client IP. The first
  * `x-forwarded-for` entry must NOT be trusted — any client can forge

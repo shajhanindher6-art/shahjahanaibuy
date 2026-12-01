@@ -48,7 +48,10 @@ describe('isAllowedImageHost — fail-closed (K6)', () => {
     expect(isAllowedImageHost('https://cdn.example.com/a.jpg', allowed)).toBe(true);
     expect(isAllowedImageHost('https://CDN.EXAMPLE.COM/a.jpg', allowed)).toBe(true);
     expect(isAllowedImageHost('https://cdn.example.com:8443/a.jpg', allowed)).toBe(true);
-    expect(isAllowedImageHost('http://cdn.example.com/a.jpg', allowed)).toBe(true);
+    // Phase 4 (Audit 3): the allowlist is scheme-aware — an
+    // http: (or ftp:) URL on a listed host is NOT allowed.
+    expect(isAllowedImageHost('http://cdn.example.com/a.jpg', allowed)).toBe(false);
+    expect(isAllowedImageHost('ftp://cdn.example.com/a.jpg', allowed)).toBe(false);
   });
 
   it('a subdomain of a listed host is NOT allowed', () => {

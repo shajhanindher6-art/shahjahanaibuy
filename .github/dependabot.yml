@@ -1,0 +1,53 @@
+# Dependabot configuration (M-73, Cycle 2, 2026-11-23).
+#
+# Keeps npm dependencies and GitHub Actions pinned versions fresh
+# with weekly pull requests. Dependabot PRs are a signal, not an
+# auto-merge: every PR still goes through the verification gate
+# (tsc + full vitest suite + build) before it can land, and major
+# bumps are reviewed by hand.
+#
+# OWNER-GATED (repo settings, not code): the owner must enable
+# Dependabot alerts + Dependabot security updates in
+# Settings -> Code security. Without that, this file only enables
+# version-update PRs, not vulnerability alerts. See SECURITY.md.
+
+version: 2
+
+updates:
+  # npm dependencies (package.json / package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Karachi"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Minor + patch bumps land as one PR per group so the weekly
+      # noise stays small; major bumps stay separate (manual review).
+      minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions used by .github/workflows/*
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Karachi"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"

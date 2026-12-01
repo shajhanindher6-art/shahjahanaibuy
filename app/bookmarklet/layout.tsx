@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Track from any store \u2014 SmartBuy AI',
+  title: 'Track from any store',
   description:
     'No extension install needed. Add the SmartBuy bookmarklet once, then track products from Amazon, Walmart, Best Buy, eBay, or any other shopping site.',
   alternates: {

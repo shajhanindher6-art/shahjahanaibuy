@@ -5,6 +5,11 @@
 // vars in Vercel: with no org/project/auth token, the build plugin
 // only injects the (DSN-guarded) config files and skips source-map
 // upload with a warning — the build itself is unaffected.
+// NOTE (Phase 5.5 Task B): this file is CommonJS by Next.js design,
+// so `require` is the only import mechanism here — the disable
+// below is intentional, not a missed fix. Converting the config to
+// ESM (.mjs) is out of scope for the lint fix.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withSentryConfig } = require('@sentry/nextjs');
 
 // NOTE: no static Content-Security-Policy header is set HERE —
@@ -49,8 +54,17 @@ const nextConfig = {
   // two conditional-hook bugs and 15 stale disable comments for a
   // rule that does not exist in this config. All 18 errors were
   // fixed (2026-11-12) and `npm run lint` now exits 0, so the
-  // build runs lint again. 16 warnings remain (10× no-img-element,
-  // 6× exhaustive-deps) — warnings do not fail the build.
+  // build runs lint again. Disable-comment count, not a warning
+  // count (a disable suppresses its warning, so the two numbers
+  // are not the same thing): grep on 24 Nov 2026 finds 11
+  // @next/next/no-img-element disables — all remote merchant /
+  // user-uploaded images next/image cannot serve, since
+  // remotePatterns allows only Unsplash + Pexels — and 3
+  // react-hooks/exhaustive-deps disables in the tree. The old
+  // "16 warnings remain (10× no-img-element, 6× exhaustive-deps)"
+  // was stale on both counts (13× / 3× before the press page's two
+  // local icons moved to next/image, 11× / 3× after). Lint
+  // warnings do not fail the build.
   images: {
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [
@@ -80,11 +94,48 @@ const nextConfig = {
   // Section 12: the old /pricing -> /#pricing temporary redirect was
   // removed here — a real /pricing page now exists, and the redirect
   // would shadow it.
+  // Cycle 4 (M-80) — explicit Cache-Control. Next.js applies
+  // every matching rule in order, later rules overriding the
+  // same header key, so the order below matters:
+  //   1. `/(.*)`: security headers + `no-store` — the default
+  //      for HTML pages and anything not matched below.
+  //   2. `/_next/static/:path*`: hashed build assets, immutable
+  //      for a year — the filename hash changes on every build,
+  //      so a stale copy can never be served by mistake.
+  //   3. `/api/:path*`: `no-store` — API responses are live data
+  //      (prices, health, FX); a cached API response would serve
+  //      stale prices as current.
+  // CSP is still NOT set here (middleware sets the nonce-based
+  // header per request — see the note above securityHeaders).
   async headers() {
     return [
       {
         source: '/(.*)',
-        headers: securityHeaders,
+        headers: [
+          ...securityHeaders,
+          {
+            key: 'Cache-Control',
+            value: 'no-store',
+          },
+        ],
+      },
+      {
+        source: '/_next/static/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=31536000, immutable',
+          },
+        ],
+      },
+      {
+        source: '/api/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-store',
+          },
+        ],
       },
     ];
   },

@@ -1,4 +1,6 @@
 import { describe, expect, it, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describePlatformStatus } from '@/services/platform-status';
 import { alertPriceFreshness } from '@/services/alert-checker';
 import { discountPercent, discountPercentLabel, DISCOUNT_BASIS_LABEL } from '@/lib/deal-math';
@@ -13,7 +15,7 @@ import {
   predictBuyVsWait,
   type BuyWaitPoint,
 } from '@/services/buy-wait-prediction';
-import { normalizePriceVerificationStatus } from '@/services/price-verification';
+import { normalizePriceVerificationStatus, normalizePriceSource } from '@/services/price-verification';
 import { recordedDataLabel, verifiedDataLabel } from '@/lib/ai-source-label';
 import { validateRawProduct } from '@/services/pipeline/validation';
 import { normalizeProduct } from '@/services/pipeline/normalization';
@@ -277,5 +279,30 @@ describe('§12 #84 — forecast / buy-wait "Current" is never stale-presented', 
 
   it('the forecast note never promises a future price', () => {
     expect(computeForecast(forecastPoints(5)).note).toContain('not a guarantee');
+  });
+});
+
+describe('Phase 4 (Audit 2, item 5) — an unknown price source is unknown, never fabricated manual-intake', () => {
+  it('keeps the three DB-legal sources and returns undefined for everything else', () => {
+    expect(normalizePriceSource('manual-intake')).toBe('manual-intake');
+    expect(normalizePriceSource('ebay-browse-api')).toBe('ebay-browse-api');
+    expect(normalizePriceSource('merchant-feed')).toBe('merchant-feed');
+    // NULL (pre-045 row), a typo, and a future enum value written
+    // before the read side knows it — none of these is evidence
+    // the price was manually entered.
+    expect(normalizePriceSource(null)).toBeUndefined();
+    expect(normalizePriceSource(undefined)).toBeUndefined();
+    expect(normalizePriceSource('bestbuy-api')).toBeUndefined();
+    expect(normalizePriceSource('merchant_fee')).toBeUndefined();
+    expect(normalizePriceSource('')).toBeUndefined();
+  });
+
+  it('the read-side mappers use normalizePriceSource, not a manual-intake fallback', () => {
+    const commerce = readFileSync(join(process.cwd(), 'services', 'commerce.ts'), 'utf8');
+    const products = readFileSync(join(process.cwd(), 'services', 'products.ts'), 'utf8');
+    for (const src of [commerce, products]) {
+      expect(src).toContain('normalizePriceSource(');
+      expect(src).not.toContain(": 'manual-intake'");
+    }
   });
 });

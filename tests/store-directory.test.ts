@@ -11,7 +11,7 @@ import {
 } from '@/lib/store-directory';
 import { buildStoreSearchUrl } from '@/lib/stores';
 
-// Section 15, A3 — /stores/[country]/[slug] directory (84 pages).
+// Section 15, A3 — /stores/[country]/[slug] directory (85 pages).
 // These tests cover the pure layer (lib/store-directory.ts): page
 // enumeration, country+slug resolution, the 16 links per page, and
 // the index grouping. No database, no network. Every outbound URL
@@ -43,19 +43,19 @@ const fixtureCategories = [
 ];
 
 describe('store page enumeration', () => {
-  it('has 84 pages: 80 local + 4 worldwide', () => {
-    expect(STORE_PAGE_COUNT).toBe(84);
+  it('has 85 pages: 80 local + 5 worldwide', () => {
+    expect(STORE_PAGE_COUNT).toBe(85);
     const pages = getAllStorePages();
-    expect(pages).toHaveLength(84);
+    expect(pages).toHaveLength(85);
     expect(pages.filter((p) => p.country !== GLOBAL_COUNTRY_SEGMENT)).toHaveLength(80);
-    expect(pages.filter((p) => p.country === GLOBAL_COUNTRY_SEGMENT)).toHaveLength(4);
+    expect(pages.filter((p) => p.country === GLOBAL_COUNTRY_SEGMENT)).toHaveLength(5);
   });
 
-  it('generateStaticParams output is 84 unique (country, slug) pairs', () => {
+  it('generateStaticParams output is 85 unique (country, slug) pairs', () => {
     const params = getStorePageParams();
-    expect(params).toHaveLength(84);
+    expect(params).toHaveLength(85);
     const keys = new Set(params.map((p) => `${p.country}/${p.slug}`));
-    expect(keys.size).toBe(84);
+    expect(keys.size).toBe(85);
     for (const param of params) {
       expect(param.country).toBe(param.country.toLowerCase());
       expect(param.slug).toBeTruthy();
@@ -64,7 +64,7 @@ describe('store page enumeration', () => {
 
   it('every page path is /stores/<country>/<slug> and unique', () => {
     const paths = getAllStorePages().map((p) => p.path);
-    expect(new Set(paths).size).toBe(84);
+    expect(new Set(paths).size).toBe(85);
     for (const path of paths) {
       expect(path).toMatch(/^\/stores\/[a-z]+\/[a-z0-9-]+$/);
     }
@@ -187,7 +187,7 @@ describe('store directory links', () => {
     );
   });
 
-  it('across all 84 pages the link count is 1,344', () => {
+  it('across all 85 pages the link count is 1,360', () => {
     let total = 0;
     for (const { store } of getAllStorePages()) {
       const { productLinks, categoryLinks } = buildStoreDirectoryLinks(
@@ -197,23 +197,23 @@ describe('store directory links', () => {
       );
       total += productLinks.length + categoryLinks.length;
     }
-    expect(total).toBe(84 * 16);
+    expect(total).toBe(85 * 16);
   });
 });
 
 describe('index grouping', () => {
-  it('covers all 84 stores exactly once, worldwide group last', () => {
+  it('covers all 85 stores exactly once, worldwide group last', () => {
     const groups = groupStoresByCountry();
     const listed = groups.flatMap((g) => g.stores);
-    expect(listed).toHaveLength(84);
+    expect(listed).toHaveLength(85);
     const keys = new Set(
       listed.map((s) => `${s.countryCode}/${s.slug}`)
     );
-    expect(keys.size).toBe(84);
+    expect(keys.size).toBe(85);
     const last = groups[groups.length - 1];
     expect(last.country).toBe(GLOBAL_COUNTRY_SEGMENT);
     expect(last.name).toBe('Worldwide');
-    expect(last.stores).toHaveLength(4);
+    expect(last.stores).toHaveLength(5);
   });
 
   it('has no group for a country with no local store (ZA)', () => {

@@ -8,6 +8,7 @@
  * as failed and never as sent.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +23,10 @@ const fakeDb = vi.hoisted(() => ({
   rows: [] as SubscriberRow[],
   missingTable: false,
   loadError: false as boolean | string,
-  deals: [{ id: 'd1', title: 'Deal X', discount_type: 'percentage', discount_value: 20, end_at: null }] as Array<Record<string, unknown>>,
+  // Phase 5.5 Task A — the fixture deal is genuinely live (future
+  // end_at): fetchTopDeals now filters `.gt('end_at', now)`, so a
+  // null end would be excluded, not served.
+  deals: [{ id: 'd1', title: 'Deal X', discount_type: 'percentage', discount_value: 20, end_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }] as Array<Record<string, unknown>>,
   sentTo: [] as string[],
   sendResults: new Map<string, boolean>(),
   lastLimit: 0,
@@ -47,11 +51,22 @@ function makeClient() {
   return {
     from: (table: string) => {
       const state: { limitN?: number } = {};
+      const filters: Array<(r: Record<string, unknown>) => boolean> = [];
       const chain: Record<string, unknown> = {
         select: () => chain,
         eq: () => chain,
         is: () => chain,
         order: () => chain,
+        // Phase 5.5 Task A — honest gt: a NULL end never passes
+        // (Postgres semantics), so the expiry filter is really
+        // exercised here, not silently skipped.
+        gt: (col: string, value: unknown) => {
+          filters.push(
+            (r: Record<string, unknown>) =>
+              r[col] !== null && r[col] !== undefined && String(r[col]) > String(value)
+          );
+          return chain;
+        },
         limit: (n: number) => {
           state.limitN = n;
           // The deals fetch also calls .limit(5) — only track the
@@ -73,14 +88,17 @@ function makeClient() {
             resolve({ data: rows, error: null });
             return;
           }
-          // deals (default content fetch)
-          resolve({ data: fakeDb.deals, error: null });
+          // deals (default content fetch) — the fetchTopDeals
+          // expiry filter applies here.
+          resolve({
+            data: fakeDb.deals.filter((r) => filters.every((f) => f(r))),
+            error: null,
+          });
         },
       };
       return chain;
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 describe('sendNewsletterToSubscribers (P4-4)', () => {
@@ -150,6 +168,27 @@ describe('sendNewsletterToSubscribers (P4-4)', () => {
     expect(fakeDb.lastBodies[0]).toContain('Deal X');
     // Every mail carries a one-click unsubscribe link with the token.
     expect(fakeDb.lastBodies[0]).toContain('/api/v1/newsletter/unsubscribe?token=tok-a');
+  });
+
+  it('does not email an expired deal as a live offer (Phase 5.5A)', async () => {
+    const saved = fakeDb.deals;
+    fakeDb.deals = [
+      {
+        id: 'd-expired',
+        title: 'Deal X',
+        discount_type: 'percentage',
+        discount_value: 20,
+        end_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      },
+    ];
+    try {
+      const result = await sendNewsletterToSubscribers(makeClient());
+      expect(result.sent).toBe(2);
+      expect(fakeDb.lastBodies).toHaveLength(2);
+      expect(fakeDb.lastBodies[0]).not.toContain('Deal X');
+    } finally {
+      fakeDb.deals = saved;
+    }
   });
 
   it('clamps the batch limit to 500', async () => {

@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Scan a Product \u2014 SmartBuy AI',
+  title: 'Scan a Product',
   description:
     'Take or upload a photo, confirm what it shows, and find it in SmartBuy\u2019s catalog with real store prices. Your photo never leaves this browser.',
   alternates: {

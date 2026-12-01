@@ -12,10 +12,13 @@
  *
  * Auth: the dashboard layout (app/dashboard/layout.tsx) is a
  * server-side gate — no session → /sign-in before anything
- * renders. The page itself adds no second gate and no data
- * fetch: the component reads the API client-side, so a guest
- * can never see another user's searches (the API scopes every
- * query to the caller and RLS enforces it). Robots: the
+ * renders. This page adds its own explicit server getUser()
+ * check as well (B8, defense in depth — the same check the
+ * layout makes), so the page never renders for a guest even if
+ * it is ever rendered outside the layout. The component reads
+ * the API client-side, so a guest can never see another user's
+ * searches (the API scopes every query to the caller and RLS
+ * enforces it). Robots: the
  * dashboard layout already sets index: false / follow: false,
  * and robots.txt disallows /dashboard/ — this page is not
  * indexed and is NOT in the sitemap (same as every other
@@ -29,16 +32,28 @@
 
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { SavedSearches } from '@/components/search/saved-searches';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Saved searches | SmartBuy',
+  title: 'Saved searches',
   description:
     'Your saved searches — re-run them, get notified when a new product matches, or delete them.',
 };
 
-export default function SavedSearchesPage() {
+export default async function SavedSearchesPage() {
+  // B8: explicit server gate (mirrors app/dashboard/layout.tsx)
+  // — no session → /sign-in before anything renders.
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect('/sign-in?reason=session-expired');
+
   return (
     <div className="container mx-auto max-w-4xl px-4 py-8">
       <Link

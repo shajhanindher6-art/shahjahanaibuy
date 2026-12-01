@@ -55,7 +55,7 @@ function createStubSupabase(tables: Record<string, Row[]>): StubDb {
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
     const filters: Array<{ op: string; column: string; value: unknown }> = [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select() {
         return builder;

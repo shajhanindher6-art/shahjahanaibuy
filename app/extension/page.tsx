@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { SiteHeader } from '@/components/layout/site-header';
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { appConfig } from '@/lib/config/app';
 import { SiteFooter } from '@/components/layout/site-footer';
 import { buildSoftwareApplicationJsonLd, toJsonLd } from '@/lib/json-ld';
@@ -36,7 +37,7 @@ import extensionManifest from '@/extension/manifest.json';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'SmartBuy Browser Extension — SmartBuy AI',
+  title: 'SmartBuy Browser Extension',
   description:
     'Shop on Amazon, Walmart, Best Buy, eBay, AliExpress, Daraz, PriceOye, Noon, Jumia or Flipkart and let SmartBuy watch prices and coupons for you — right on the retailer’s own pages.',
   alternates: {
@@ -59,6 +60,8 @@ export const metadata: Metadata = {
 };
 
 export default function ExtensionPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
@@ -68,6 +71,7 @@ export default function ExtensionPage() {
           buildSoftwareApplicationJsonLd). */}
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(
             buildSoftwareApplicationJsonLd(appConfig.url, {

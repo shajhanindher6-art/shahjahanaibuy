@@ -35,6 +35,7 @@ import {
   isVectorSearchConfigured,
   productEmbeddingText,
 } from '@/services/visual-search';
+import { checkProductIdentity } from '@/services/identity-guard';
 
 import { logApiError } from '@/lib/api/error-logging';
 function isMissingTableError(error: { code?: string; message?: string } | null): boolean {
@@ -84,7 +85,12 @@ export async function POST(request: NextRequest) {
 
     const { data: products, error: productsError } = await service
       .from('products')
-      .select('id, slug, name, brand, description')
+      // Phase 4 (security, M1): gtin is selected so the identity
+      // guard's GTIN leg can fire (gtin exists since migration
+      // 002). model_number lives in a separate best-effort read
+      // below — migration 055 is unapplied-live-unknown, and a
+      // 42703 here must never fail the whole backfill.
+      .select('id, slug, name, brand, description, gtin')
       .is('deleted_at', null)
       .order('name', { ascending: true });
     if (productsError) {
@@ -97,7 +103,35 @@ export async function POST(request: NextRequest) {
       name: string;
       brand: string | null;
       description: string | null;
+      gtin?: string | null;
     }>;
+
+    // Phase 4 (security, M1) — model numbers, best-effort: the
+    // column exists only after migration 055. Any failure reads
+    // as "no model number recorded" — the GTIN leg above still
+    // runs, and the backfill never fails for a missing column.
+    const modelById = new Map<string, string | null>();
+    try {
+      const { data: modelRows, error: modelError } = await service
+        .from('products')
+        .select('id, model_number')
+        .is('deleted_at', null);
+      if (!modelError) {
+        for (const row of (modelRows ?? []) as Array<{
+          id: string;
+          model_number?: string | null;
+        }>) {
+          modelById.set(
+            row.id,
+            typeof row.model_number === 'string' && row.model_number.trim() !== ''
+              ? row.model_number
+              : null
+          );
+        }
+      }
+    } catch {
+      // No model numbers — the guard runs on GTIN/name/brand.
+    }
 
     // Which products already have an embedding? Skipped unless force.
     const { data: existing, error: existingError } = await service
@@ -121,8 +155,38 @@ export async function POST(request: NextRequest) {
 
     let embedded = 0;
     const failed: Array<{ slug: string; error: string }> = [];
+    // Phase 3 (G8) — products held by the identity guard (see the
+    // check inside the loop): duplicates of another catalog row,
+    // or rows the matcher could not clear. Held, never embedded.
+    const held: Array<{ slug: string; reason: string }> = [];
 
     for (const product of todo) {
+      // Phase 3 (G8) — identity guard. The catalog may hold two
+      // rows for one product (different slugs); embedding both
+      // pollutes visual search with a duplicate. The fail-closed
+      // pipeline matcher runs per product, excluding its own row
+      // (a product is never its own duplicate); a duplicate or a
+      // matcher failure is HELD — not embedded — and reported in
+      // `held[]` for manual review. Held products are retried on
+      // the next run once the duplicate is resolved.
+      const identity = await checkProductIdentity(
+        service,
+        {
+          name: product.name,
+          slug: product.slug,
+          brand: product.brand,
+          // Phase 4 (security, M1): GTIN + model number reach the
+          // guard, so its GTIN/model legs can fire — two products
+          // sharing a GTIN are held even when their slugs differ.
+          gtin: product.gtin ?? null,
+          modelNumber: modelById.get(product.id) ?? null,
+        },
+        { excludeProductId: product.id }
+      );
+      if (!identity.ok) {
+        held.push({ slug: product.slug, reason: identity.reason });
+        continue;
+      }
       const text = productEmbeddingText({
         name: product.name,
         brand: product.brand,
@@ -172,6 +236,8 @@ export async function POST(request: NextRequest) {
         embedded,
         failed: failed.length,
         failedSlugs: failed.map((f) => f.slug),
+        held: held.length,
+        heldSlugs: held.map((h) => h.slug),
         force,
       },
       getClientIp(request)
@@ -183,13 +249,16 @@ export async function POST(request: NextRequest) {
         alreadyEmbedded,
         embedded,
         failed,
+        held,
       },
       200,
       {
         note:
           failed.length > 0
             ? 'Some products failed to embed — see failed[]. Re-running this route retries only the products still missing an embedding.'
-            : 'Catalog embeddings are up to date. Re-run with { force: true } to re-embed everything.',
+            : held.length > 0
+              ? 'Some products were held by the identity guard — see held[]. Resolve the duplicate, then re-run to embed them.'
+              : 'Catalog embeddings are up to date. Re-run with { force: true } to re-embed everything.',
       }
     );
   } catch (err) {

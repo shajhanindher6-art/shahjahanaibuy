@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Future You planner — SmartBuy AI',
+  title: 'Future You planner',
   description: 'Saving for a big purchase? Set the target and the date, and the planner says how much to save each month: (target − saved so far) ÷ months remaining.',
   alternates: {
     canonical: `${appConfig.url}/tools/future-you-planner`,

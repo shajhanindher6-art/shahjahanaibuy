@@ -80,13 +80,28 @@ remove it and submit `sitemap.xml` instead.
 Once a month (or after any big content push), check:
 
 1. **Search Console → Indexing → Pages**: look at "Indexed" vs
-   "Not indexed". Expected: 11 product pages + 10 blog posts + the
-   static pages indexed over the first few weeks (Google indexes
-   gradually — new pages can take days to weeks).
+   "Not indexed". Expected: 10 product pages + 21 blog posts +
+   500 /find/ pages + 85 store pages + the static pages indexed
+   over the first few weeks (Google indexes gradually — new pages
+   can take days to weeks). (The old expectation here — "11
+   product pages + 10 blog posts" — was stale: the 11th product
+   row is the excluded sample-laptop health-check row, not a
+   product page, and the blog holds 21 posts, verified from
+   `lib/blog/posts.ts`.)
 2. **Indexing → Sitemaps**: the sitemap **Success**, with
    discovered-URL counts roughly matching the sitemap contents
-   (static ~35, products 11, blog 20 — ~66 total). A sitemap that
-   stays at 0 discovered URLs means its URLs are not being
+   (724 URLs in the live sitemap at the 30 Nov 2026 check: 92
+   static entries, 10 products, 21 blog posts, 500 /find/ pages,
+   85 store pages, and the remaining 16 taxonomy/live/creator
+   entries. The old totals in this section predated the Section
+   15 sitemap expansion and the sample-laptop exclusion; the 11th
+   product row is the excluded sample-laptop health-check row, not
+   a product page. Note the live count predates SEO Batch 1, which
+   added the 10 missing tool pages to the sitemap and removed the 2
+   noindex auth pages — the local static count is 100 after that
+   batch, and 99 after SEO Batch 3, which removed the noindex
+   /widgets/embed entry (a sitemap must not list a noindex URL).) A sitemap
+   that stays at 0 discovered URLs means its URLs are not being
    crawled — check `robots.txt` still lists it and the pages
    return 200.
 3. **Pages → "Why pages aren't indexed"**: investigate any

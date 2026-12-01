@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_CURRENCY_CODE,
-  isCurrencyCode,
+  isPlausibleCurrencyCode,
   normalizeCurrencyCode,
   resolveListingCurrency,
   validateProviderCurrency,
@@ -116,9 +116,24 @@ describe('refresh currency (item 4)', () => {
     expect(normalizeCurrencyCode('')).toBeNull();
     expect(validateProviderCurrency(undefined)).toBeNull();
     expect(validateProviderCurrency('JPY')).toBe('JPY');
-    expect(isCurrencyCode('USD')).toBe(true);
-    expect(isCurrencyCode('USDD')).toBe(false);
+    expect(isPlausibleCurrencyCode('USD')).toBe(true);
+    expect(isPlausibleCurrencyCode('USDD')).toBe(false);
+    // Phase 4 (security, L2): 'XXX' is format-plausible but not
+    // a real currency — the format-only checker says true, the
+    // strict 51-list checker (lib/currency-converter.ts) says
+    // false. The two names must never be confused again.
+    expect(isPlausibleCurrencyCode('XXX')).toBe(true);
     expect(DEFAULT_CURRENCY_CODE).toBe('USD');
+  });
+
+  it('the format-only checker has its own name and never imports the strict list (L2)', () => {
+    const src = repoFile('services', 'refresh-currency.ts');
+    expect(src).toContain('export function isPlausibleCurrencyCode');
+    expect(src).not.toContain('export function isCurrencyCode');
+    // A mention in a comment is fine — an IMPORT would silently
+    // swap the format-only check for the strict 51-list one.
+    expect(src).not.toMatch(/import[^;]*currency-converter/);
+    expect(src).not.toMatch(/from\s+['"]@\/lib\/currency-converter['"]/);
   });
 
   it('never converts: EUR stays EUR (no FX rate is applied in refresh)', () => {
@@ -598,6 +613,24 @@ describe('dead-letter queue persistence + admin surface (item 2)', () => {
     return {
       inserts,
       from(table: string) {
+        // Task 12 (F6): listDeadLetterFailures re-verifies the
+        // caller via the profiles → roles join before touching
+        // error_log — answer that check as an admin (the missing
+        // error_log table below is unaffected: it is a different
+        // table, so the missing-table case still exercises its own
+        // path after the assert passes).
+        if (table === 'profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: { role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
         return {
           insert(row: Record<string, unknown>) {
             inserts.push({ table, row });
@@ -692,7 +725,9 @@ describe('dead-letter queue persistence + admin surface (item 2)', () => {
   it('listDeadLetterFailures maps persisted rows and flags a missing table', async () => {
     const db = fakeErrorLogClient();
     const listed = await listDeadLetterFailures(
-      db as unknown as Parameters<typeof listDeadLetterFailures>[0]
+      db as unknown as Parameters<typeof listDeadLetterFailures>[0],
+      50,
+      { adminUserId: 'admin-1' }
     );
     expect(listed.tableMissing).toBe(false);
     expect(listed.failures).toHaveLength(1);
@@ -706,7 +741,9 @@ describe('dead-letter queue persistence + admin surface (item 2)', () => {
     const missing = await listDeadLetterFailures(
       fakeErrorLogClient({ missingTable: true }) as unknown as Parameters<
         typeof listDeadLetterFailures
-      >[0]
+      >[0],
+      50,
+      { adminUserId: 'admin-1' }
     );
     expect(missing).toEqual({ failures: [], tableMissing: true });
   });
@@ -754,13 +791,29 @@ describe('residual re-stamp paths R1–R3 (item 7)', () => {
     expect(src).toContain('fetchedAt: z.string().optional()');
     expect(src).toContain('data_freshness: checkedAt');
     // The eBay admin page carries the preview time into approve.
-    const page = repoFile('app', 'admin', 'intake', 'ebay', 'page.tsx');
-    expect(page).toContain('fetchedAt: searchResult.fetchedAt');
+    // Phase 5 (C1 reconciliation): the page no longer sends the
+    // search-phase time — the review phase re-runs the search and
+    // the token signs ITS check time, so approve must carry the
+    // review time + the token or the server rejects the batch.
+    // R2's intent (preview time, never approve-time) is now
+    // enforced cryptographically by the token, not just by
+    // carrying a string.
+    // B7: the eBay intake UI moved to page-client.tsx behind a
+    // server wrapper (page.tsx) that calls requireAdminPage().
+    const page = repoFile('app', 'admin', 'intake', 'ebay', 'page-client.tsx');
+    expect(page).toContain('fetchedAt: review.fetchedAt');
+    expect(page).toContain('previewToken');
+    expect(page).not.toContain('fetchedAt: searchResult.fetchedAt');
   });
 
-  it('R2: an eBay verification without a carried preview time has verified_at null, not approve-time', () => {
+  it('R2: an eBay verification without a carried preview time is UNVERIFIED, never "verified" with a null stamp', () => {
+    // Phase 4 (security, C1): the old expectation here pinned the
+    // intake gate bypass — eBay + null verifiedAt returned
+    // 'verified' with price_verified_at NULL, so an approve with
+    // no preview at all stamped a product verified. A verification
+    // with no observation time is not a verification.
     expect(priceVerificationForIntakeSource('ebay-browse-api', null)).toEqual({
-      priceVerificationStatus: 'verified',
+      priceVerificationStatus: 'unverified',
       priceSource: 'ebay-browse-api',
       priceVerifiedAt: null,
     });

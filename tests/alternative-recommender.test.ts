@@ -16,7 +16,8 @@ function candidate(
     name: `Product ${partial.id}`,
     brand: 'Brand',
     similarity: 0.99,
-    lowestPriceUsd: 500,
+    priceEstimateUsd: 500,
+    cheapestByCurrency: [],
     ...partial,
   };
 }
@@ -30,7 +31,7 @@ describe('BUDGET_ALTERNATIVE_MIN_SIMILARITY', () => {
 describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
   it('accepts a match at exactly 0.95 within budget', () => {
     const best = selectBudgetAlternative(
-      [candidate({ id: 'a', similarity: 0.95, lowestPriceUsd: 999 })],
+      [candidate({ id: 'a', similarity: 0.95, priceEstimateUsd: 999 })],
       1000
     );
     expect(best?.id).toBe('a');
@@ -40,7 +41,7 @@ describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
   it('rejects 0.949 — never rounds up to a "95%+ match"', () => {
     expect(
       selectBudgetAlternative(
-        [candidate({ id: 'a', similarity: 0.949, lowestPriceUsd: 500 })],
+        [candidate({ id: 'a', similarity: 0.949, priceEstimateUsd: 500 })],
         1000
       )
     ).toBeNull();
@@ -50,7 +51,7 @@ describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
     // 0.99 similarity but $1,500 against a $1,000 budget: no deal.
     expect(
       selectBudgetAlternative(
-        [candidate({ id: 'a', similarity: 0.99, lowestPriceUsd: 1500 })],
+        [candidate({ id: 'a', similarity: 0.99, priceEstimateUsd: 1500 })],
         1000
       )
     ).toBeNull();
@@ -59,7 +60,7 @@ describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
   it('accepts a match priced exactly at the budget', () => {
     expect(
       selectBudgetAlternative(
-        [candidate({ id: 'a', similarity: 0.97, lowestPriceUsd: 1000 })],
+        [candidate({ id: 'a', similarity: 0.97, priceEstimateUsd: 1000 })],
         1000
       )?.id
     ).toBe('a');
@@ -68,7 +69,7 @@ describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
   it('rejects unpriced matches — no price, no alternative', () => {
     expect(
       selectBudgetAlternative(
-        [candidate({ id: 'a', similarity: 0.99, lowestPriceUsd: null })],
+        [candidate({ id: 'a', similarity: 0.99, priceEstimateUsd: null })],
         1000
       )
     ).toBeNull();
@@ -77,9 +78,9 @@ describe('selectBudgetAlternative — the 0.95 threshold is hard', () => {
   it('picks the highest similarity among qualifying matches', () => {
     const best = selectBudgetAlternative(
       [
-        candidate({ id: 'a', similarity: 0.96, lowestPriceUsd: 900 }),
-        candidate({ id: 'b', similarity: 0.99, lowestPriceUsd: 800 }),
-        candidate({ id: 'c', similarity: 0.98, lowestPriceUsd: 950 }),
+        candidate({ id: 'a', similarity: 0.96, priceEstimateUsd: 900 }),
+        candidate({ id: 'b', similarity: 0.99, priceEstimateUsd: 800 }),
+        candidate({ id: 'c', similarity: 0.98, priceEstimateUsd: 950 }),
       ],
       1000
     );
@@ -149,7 +150,7 @@ describe('selectVectorRecommendations — digest "similar" picks', () => {
     expect(DIGEST_RECOMMENDATION_MAX).toBe(6);
     const picks = selectVectorRecommendations(
       [
-        rec({ id: 'unpriced', similarity: 0.95, lowestPriceUsd: null, basedOnProductId: 's1', basedOnProductName: 'Source' }),
+        rec({ id: 'unpriced', similarity: 0.95, priceEstimateUsd: null, basedOnProductId: 's1', basedOnProductName: 'Source' }),
         ...Array.from({ length: 8 }, (_, i) =>
           rec({ id: `p${i}`, similarity: 0.9 - i * 0.01, basedOnProductId: 's1', basedOnProductName: 'Source' })
         ),

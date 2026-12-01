@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Clock, Home, RefreshCw, Search, Wrench, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SiteHeader } from '@/components/layout/site-header';
+import { SiteFooter } from '@/components/layout/site-footer';
 import { tFor } from '@/lib/i18n';
 import { useRegion } from '@/components/region/region-provider';
 import {
@@ -65,7 +67,12 @@ export default function OfflinePage() {
     };
   }, []);
 
+  // M-48: this page had no site chrome — header/footer now render
+  // here, as on the other public pages. The header/footer are
+  // static chrome (no live data), so they render offline too.
   return (
+    <>
+      <SiteHeader />
     <div className="flex min-h-screen flex-col items-center justify-center gap-6 bg-muted/50 px-4 py-12 dark:bg-background">
       <div className="flex w-full max-w-lg flex-col items-center gap-4 text-center">
         <div className="flex h-20 w-20 items-center justify-center rounded-full bg-muted">
@@ -153,5 +160,7 @@ export default function OfflinePage() {
         </p>
       </section>
     </div>
+      <SiteFooter />
+    </>
   );
 }

@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Savings dashboard — SmartBuy AI',
+  title: 'Savings dashboard',
   description: 'How much you have actually saved — from confirmed savings only. Every figure is computed from your recorded savings ledger at read time.',
   alternates: {
     canonical: `${appConfig.url}/tools/savings-dashboard`,

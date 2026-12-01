@@ -9,11 +9,25 @@ import { DEAL_VERIFIED_MEANING } from '@/lib/fact-check';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'How SmartBuy AI works — SmartBuy AI',
+  title: 'How SmartBuy AI works',
   description:
     'Methodology in plain language: where prices come from, how the Deal Score is calculated, how reviews are verified, and how SmartBuy AI earns money.',
   alternates: {
     canonical: `${appConfig.url}/methodology`,
+  },
+  openGraph: {
+    title: 'How SmartBuy AI works — SmartBuy AI',
+    description:
+      'Methodology in plain language: where prices come from, how the Deal Score is calculated, how reviews are verified, and how SmartBuy AI earns money.',
+    url: `${appConfig.url}/methodology`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'How SmartBuy AI works — SmartBuy AI',
+    description:
+      'Methodology in plain language: where prices come from, how the Deal Score is calculated, how reviews are verified, and how SmartBuy AI earns money.',
   },
 };
 
@@ -151,8 +165,9 @@ export default async function MethodologyPage() {
           </p>
           <p className="mt-4 text-muted-foreground">
             The same standard applies to community deals: a deal is only marked Verified
-            by an admin confirmation or by a merchant-price match within 5%. Upvotes never
-            verify a deal, and no seed or fake deals or votes exist on the site.
+            by an admin confirmation or by a merchant-price match within 5%. Community
+            deals are never seeded and upvotes never verify a deal. The six launch demo
+            deals in the deals table are labelled demo and expire 30 November 2026.
           </p>
 
           <h2 className="mt-8 text-xl font-semibold">What a &ldquo;Verified&rdquo; deal means</h2>

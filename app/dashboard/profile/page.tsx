@@ -208,7 +208,15 @@ export default function ProfilePage() {
                 Verified
               </Badge>
             ) : (
-              <Badge variant="outline">Unverified</Badge>
+              <span className="flex items-center gap-2">
+                <Badge variant="outline">Unverified</Badge>
+                <Link
+                  href="/verify-email"
+                  className="text-sm font-medium text-primary hover:underline"
+                >
+                  Verify now
+                </Link>
+              </span>
             )}
           </div>
           <div className="flex items-center justify-between">

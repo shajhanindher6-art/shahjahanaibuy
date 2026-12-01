@@ -9,7 +9,7 @@
  * validation detail. A valid response records exactly one point.
  * Serial vitest only.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 
 type FakeRow = Record<string, unknown>;
 
@@ -20,6 +20,10 @@ const state = vi.hoisted(() => ({
   sourceUpdates: [] as FakeRow[],
   fetchPayload: null as unknown,
   markUpdatedCalls: [] as string[],
+  // Phase 3 (G2): the pipeline writer resolves the currency code
+  // against this table — without a row every fetch would report
+  // a skipped listing write.
+  currencies: [{ id: 'cur-usd', code: 'USD' }] as FakeRow[],
 }));
 
 vi.mock('@supabase/supabase-js', () => ({
@@ -55,7 +59,12 @@ vi.mock('@supabase/supabase-js', () => ({
             onRejected as never
           );
         }
-        const data = table === 'product_sources' ? state.sources : state.historyRows;
+        const data =
+          table === 'product_sources'
+            ? state.sources
+            : table === 'currencies'
+              ? state.currencies
+              : state.historyRows;
         return Promise.resolve({ data, error: null }).then(
           onFulfilled as never,
           onRejected as never
@@ -106,6 +115,20 @@ vi.mock('@/services/last-successful-update', () => ({
 }));
 
 import { processors } from '@/lib/workers/processors';
+
+// B1 (Repair Agent B): the mocked Supabase client is built with the
+// service-role key — ingestion/processors fail loud without one, so
+// these tests set a placeholder key. The key is never used against a
+// real database (createClient is mocked in each file).
+// Serial-run isolation (auth audit B1): this placeholder must not
+// leak to later files in the single-fork run — restore the previous
+// value (usually unset) when this file finishes.
+const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= 'test-service-role-key';
+afterAll(() => {
+  if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+});
 
 const VALID_PAYLOAD = {
   externalId: 'B0EXAMPLE',

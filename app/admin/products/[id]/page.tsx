@@ -34,7 +34,7 @@ import { requireAdminPage } from '@/lib/admin-page-guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Edit product — Admin — SmartBuy AI',
+  title: 'Edit product — Admin',
   description: 'Edit a catalog product. Admin only.',
   robots: {
     index: false,
@@ -60,7 +60,7 @@ export default async function AdminProductEditPage({
 }) {
   // Final 100%, F-P1-62 — per-page server-side admin re-check
   // (the layout guard alone is not the only check anymore).
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const service = createSupabaseServiceClient();
 
   if (!service) {
@@ -75,7 +75,7 @@ export default async function AdminProductEditPage({
     );
   }
 
-  const { product, columnsMissing } = await getAdminProductById(service, params.id);
+  const { product, columnsMissing } = await getAdminProductById(service, params.id, { adminUserId: adminId });
   if (!product) notFound();
 
   const { contexts, merchantSourceMissing } = await getProductQualityContexts(service, [product.id]);
@@ -110,7 +110,7 @@ export default async function AdminProductEditPage({
     formatLastChecked(product.priceVerifiedAt)
   );
   const attributes = await getProductAttributes(service, product.id);
-  const history = await getAdminProductPriceHistory(service, product.id, 10);
+  const history = await getAdminProductPriceHistory(service, product.id, 10, { adminUserId: adminId });
   // Final 100%, F-P1-05 + F-P1-58 — product-level source
   // attribution and the stored merchant currency. Both readers
   // are fail-closed: no recorded source / currency renders as

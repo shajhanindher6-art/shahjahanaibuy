@@ -24,6 +24,7 @@ import Link from 'next/link';
 import { Clock, Package, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/features/auth';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import {
   clearRecentlyViewed,
   getRecentlyViewed,
@@ -31,6 +32,11 @@ import {
   RECENTLY_VIEWED_KEY,
   type RecentlyViewedItem,
 } from '@/lib/recently-viewed';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  fxEstimateLine,
+} from '@/lib/cheapest-price';
 
 export function RecentlyViewedStrip() {
   const { user } = useAuth();
@@ -139,7 +145,15 @@ export function RecentlyViewedStrip() {
             className="w-48 flex-shrink-0 rounded-lg border bg-card p-3 transition-shadow hover:shadow-lg"
           >
             <div className="flex h-24 items-center justify-center overflow-hidden rounded-md bg-slate-100 dark:bg-slate-800">
-              {item.imageUrl ? (
+              {/* Phase 5 (WS2) — canonical render gate. The image
+                  URL comes from device-local history or the
+                  account's product_views — both are stored data,
+                  not trusted input — so it must pass
+                  isRenderableImageUrl (https-only, no IP literal)
+                  before it renders. Raw <img> stays: next/image
+                  remotePatterns allows only Unsplash + Pexels.
+                  An invalid URL shows the Package placeholder. */}
+              {item.imageUrl && isRenderableImageUrl(item.imageUrl) ? (
                 // Lazy + sized raw img: product photos come from
                 // arbitrary merchant hosts outside next.config.js
                 // remotePatterns, so next/image would throw.
@@ -164,9 +178,44 @@ export function RecentlyViewedStrip() {
             {item.brand && (
               <p className="mt-0.5 text-xs text-muted-foreground">{item.brand}</p>
             )}
-            {item.price !== null && (
-              <p className="mt-1 text-sm font-bold">${item.price.toFixed(2)}</p>
-            )}
+            {/* H-06 Task 2 — render the actual currency, never a
+                hardcoded "$". One line per original currency (with
+                the FX estimate marked "≈" underneath where one
+                exists); an assumed currency is labelled
+                "currency not recorded". Old stored items with no
+                per-currency list fall back to the legacy price,
+                labelled not-recorded — never a bare "$". */}
+            {item.cheapestByCurrency && item.cheapestByCurrency.length > 0 ? (
+              <div className="mt-1 space-y-0.5">
+                {item.cheapestByCurrency.map((entry) => {
+                  const estimate = fxEstimateLine(entry);
+                  return (
+                    <div key={entry.currencyCode}>
+                      <p className="text-sm font-bold">
+                        {formatAmountInCurrency(entry.price, entry.currencyCode)}
+                        {entry.currencyAssumed && (
+                          <span className="ml-1 text-xs font-normal text-muted-foreground">
+                            · {CURRENCY_NOT_RECORDED_LABEL}
+                          </span>
+                        )}
+                      </p>
+                      {estimate !== null && (
+                        <p className="text-xs font-normal text-muted-foreground">
+                          {estimate}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : item.price !== null ? (
+              <p className="mt-1 text-sm font-bold">
+                {formatAmountInCurrency(item.price, 'USD')}
+                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                  · {CURRENCY_NOT_RECORDED_LABEL}
+                </span>
+              </p>
+            ) : null}
           </Link>
         ))}
       </div>

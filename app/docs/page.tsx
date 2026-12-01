@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Documentation — SmartBuy AI',
+  title: 'Documentation',
   description:
     'SmartBuy AI documentation: short guides to search, compare, deals, wishlists and alerts, and billing.',
   alternates: {

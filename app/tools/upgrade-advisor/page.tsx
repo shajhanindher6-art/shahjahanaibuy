@@ -58,7 +58,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Upgrade Advisor — SmartBuy AI',
+  title: 'AI Upgrade Advisor',
   description:
     'Should you upgrade or keep your current device? Cost-per-year math vs a catalog successor’s recorded price, plus a labelled resale projection. No trade-in quote, ever.',
   alternates: {

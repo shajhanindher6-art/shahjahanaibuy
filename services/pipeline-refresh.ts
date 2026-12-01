@@ -55,6 +55,7 @@
  *   const zeroPipeline: PipelineRefreshResult = {
  *     available: false, reason: 'no-available-provider',
  *     checked: 0, refreshed: 0, failed: 0, errors: [],
+ *     verificationFailures: 0, verificationErrors: [],
  *   };
  *   const pipeline = await runRefreshStep(
  *     'refreshPricesViaPipeline',
@@ -109,6 +110,19 @@ export interface PipelineRefreshResult {
   failed: number;
   /** One line per failed product (never a price, never a secret). */
   errors: string[];
+  /**
+   * Cycle 3 (M-66): products whose price was re-fetched but whose
+   * verification stamp failed (gate refusal, missing columns, or
+   * a failed stamp update). Counted separately from `failed` —
+   * the re-fetch succeeded, so the product is not a refresh
+   * failure — but it must never be reported as verified when the
+   * stamp did not land. One line per stamp failure, in
+   * `verificationErrors`; the intake-approve path already
+   * surfaces its gate outcomes per product, this is the refresh
+   * chain's equivalent.
+   */
+  verificationFailures: number;
+  verificationErrors: string[];
 }
 
 /** Hard cap per refresh run — the chain stays bounded and free-tier friendly. */
@@ -124,6 +138,8 @@ const UNAVAILABLE = (
   refreshed: 0,
   failed: 0,
   errors,
+  verificationFailures: 0,
+  verificationErrors: [],
 });
 
 /**
@@ -215,7 +231,15 @@ export async function refreshPricesViaPipeline(
 
   const productIds = (due as Array<{ id: string }>).map((r) => r.id).filter(Boolean);
   if (productIds.length === 0) {
-    return { available: true, checked: 0, refreshed: 0, failed: 0, errors: [] };
+    return {
+      available: true,
+      checked: 0,
+      refreshed: 0,
+      failed: 0,
+      errors: [],
+      verificationFailures: 0,
+      verificationErrors: [],
+    };
   }
 
   const processor = processors['price.refresh'];
@@ -225,6 +249,8 @@ export async function refreshPricesViaPipeline(
     refreshed: 0,
     failed: 0,
     errors: [],
+    verificationFailures: 0,
+    verificationErrors: [],
   };
 
   for (const productId of productIds) {
@@ -251,17 +277,59 @@ export async function refreshPricesViaPipeline(
         // FINAL 100% (F-P0-02): the same live check re-verifies
         // the PRODUCTS rollup — the processor saved a validated
         // provider response, so the product itself is 'verified'
-        // as of this run (source 'merchant-feed'). The stamp time
-        // is now: the fetch happened moments ago inside the
-        // processor call above. Best-effort, like the freshness
-        // stamp; 045 unapplied reports columnsMissing.
+        // as of this run (source 'merchant-feed').
+        //
+        // Phase 3 (G10): the stamp time is the processor's
+        // `fetchedAt` — the actual provider fetch time carried on
+        // the JobResult contract. NEVER the processing time: a
+        // result without a parseable fetchedAt stamps NOTHING
+        // (fail-closed — the verification is recorded as missing
+        // rather than backdated to "now"). Best-effort, like the
+        // freshness stamp; 045 unapplied reports columnsMissing.
+        //
+        // Cycle 3 (M-66): the stamp result is CHECKED, not
+        // swallowed. A refused/failed stamp used to vanish inside
+        // this try/catch, so a run reported success while no
+        // product was stamped verified. The failure is now counted
+        // on the run result with its reason — the re-fetch stays
+        // a success (the price was fetched), but the product is
+        // never reported as verified when the stamp did not land.
         try {
-          await markProductVerified(supabase, productId, {
-            source: 'merchant-feed',
-            verifiedAt: new Date().toISOString(),
+          const fetchedAt = jobResult.fetchedAt;
+          const fetchedMs = fetchedAt ? new Date(fetchedAt).getTime() : NaN;
+          if (Number.isFinite(fetchedMs)) {
+            const stamp = await markProductVerified(supabase, productId, {
+              source: 'merchant-feed',
+              verifiedAt: new Date(fetchedMs).toISOString(),
+            });
+            if (!stamp.updated) {
+              const reason = stamp.columnsMissing
+                ? 'Verification stamp not recorded: migration 045 columns are missing'
+                : (stamp.error ?? 'Verification stamp failed');
+              result.verificationFailures += 1;
+              result.verificationErrors.push(`${productId}: ${reason}`);
+              logger.warn('refreshPricesViaPipeline: verification stamp failed', {
+                productId,
+                reason,
+              });
+            }
+          } else {
+            logger.warn(
+              'refreshPricesViaPipeline: job result carries no fetch time, skipping verification stamp',
+              { productId }
+            );
+          }
+        } catch (err) {
+          // Verification bookkeeping must never fail the product —
+          // but a stamp that threw is a failed stamp, not a
+          // silent one.
+          const reason = `Verification stamp failed: ${String(err)}`;
+          result.verificationFailures += 1;
+          result.verificationErrors.push(`${productId}: ${reason}`);
+          logger.warn('refreshPricesViaPipeline: verification stamp threw', {
+            productId,
+            error: String(err),
           });
-        } catch {
-          // Verification bookkeeping must never fail the product.
         }
       } else {
         result.failed++;

@@ -40,7 +40,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Inflation-Adjusted (Real-Price) Converter — SmartBuy AI',
+  title: 'Inflation-Adjusted (Real-Price) Converter',
   description:
     'Enter an amount and a category to see what it is worth in today’s recorded prices, from the category inflation index (trailing 90 days, recorded prices only).',
   alternates: {

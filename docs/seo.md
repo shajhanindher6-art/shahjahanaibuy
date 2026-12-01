@@ -109,11 +109,14 @@ real bio text.
   price source with a real validity window arrives.
 - **`sameAs` on Organization**: omitted — no verified social profiles
   on record.
-- **hreflang / localized routes**: out of scope for this batch. The
-  site has 20 UI languages but language switching is client-side,
-  `<html lang="en">` is hardcoded and no localized routes exist, so
-  there is nothing real to declare. That needs localized routes first
-  (separate work, layout + routing owners).
+- **hreflang (L-12 Option B, owner decision 2026-12-01)**: x-default
+  only. The site has 20 UI languages but language switching is
+  client-side (`<html lang>` is server-resolved from the saved
+  language cookie, not hardcoded) and no localized routes exist, so
+  there is no translated version of any page to declare per
+  language. Per-language hreflang needs localized routes with
+  genuinely translated page content first (wave 2 trigger, separate
+  work, layout + routing owners).
 - **Per-post OG images**: none exist; posts fall back to the site-wide
   `app/opengraph-image.tsx`. Never invent a post image.
 

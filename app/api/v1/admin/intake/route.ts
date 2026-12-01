@@ -56,6 +56,7 @@ import {
   apiSuccess,
   badRequest,
   internalError,
+  serviceUnavailable,
   validationError,
 } from '@/lib/api/responses';
 import {
@@ -73,6 +74,7 @@ import {
   INTAKE_SOURCE,
   parseIntakeCsv,
   reviewIntakeRows,
+  annotateLinkLiveness,
   planIntakeInsert,
   intakeNameBrandKey,
   normalizeIntakeKey,
@@ -87,12 +89,19 @@ import {
   recordIngestionRejection,
 } from '@/services/ingestion-rejections';
 import { normalizeBrand, normalizeModel } from '@/lib/model-normalization';
-import { priceVerificationForIntakeSource } from '@/services/price-verification';
+import { markProductVerified } from '@/services/price-verification';
+import {
+  claimPreviewBindingConsumed,
+  getProcessPreviewConsumptionStore,
+  isPreviewTokenConsumedInAuditLog,
+  resolveBoundIntakeVerification,
+} from '@/services/intake-preview-binding';
+import { checkProductIdentity } from '@/services/identity-guard';
+import { assertProductExists } from '@/services/merchant-integrity';
 import { isFullyVerified } from '@/lib/verification/fully-verified';
 import { recordAdminAction } from '@/services/admin';
 import {
   resolveIntakeAvailability,
-  resolveIntakeDataFreshness,
 } from '@/services/intake-evidence';
 import { recordIntakePriceHistory } from '@/services/intake-price-history';
 import { writeProductSpecs } from '@/services/product-attributes';
@@ -130,6 +139,14 @@ const intakeJsonBodySchema = z.object({
   // The approve stamp must be the time the price was actually
   // checked, not the approve time.
   fetchedAt: z.string().optional(),
+  // Phase 5, WS1 (C1) — the server-issued, HMAC-signed preview
+  // token binding the exact reviewed rows + check time + source
+  // (app/api/v1/admin/ebay/preview, review phase). Approve
+  // verifies it before any row may become verified; a token that
+  // fails verification rejects the batch. Absent for CSV/manual
+  // batches (never verified) and for eBay batches when the
+  // signing secret is unset (fail-closed interim: unverified).
+  previewToken: z.string().max(4096).optional(),
 });
 
 /**
@@ -202,6 +219,9 @@ export async function loadCatalogContext(
   }
 
   const knownMerchants = new Map<string, string>();
+  // Phase 5, WS1 (C1) — merchant id -> canonical slug, for the
+  // listing-URL-host and SKU-format checks in reviewIntakeRows.
+  const merchantSlugsById = new Map<string, string>();
   for (const m of (merchantsRes.data ?? []) as Array<{
     id: string;
     slug: string;
@@ -209,6 +229,7 @@ export async function loadCatalogContext(
   }>) {
     knownMerchants.set(normalizeIntakeKey(m.slug), m.id);
     knownMerchants.set(normalizeIntakeKey(m.name), m.id);
+    merchantSlugsById.set(m.id, m.slug);
   }
 
   const knownCurrencies = new Map<string, string>();
@@ -216,7 +237,7 @@ export async function loadCatalogContext(
     knownCurrencies.set(c.code.trim().toUpperCase(), c.id);
   }
 
-  return { existingSlugs, existingNameBrands, existingGtins, existingModels, existingModelsBySlug, knownMerchants, knownCurrencies };
+  return { existingSlugs, existingNameBrands, existingGtins, existingModels, existingModelsBySlug, knownMerchants, merchantSlugsById, knownCurrencies };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -267,6 +288,10 @@ export async function POST(request: NextRequest) {
   // Sections 21–25, Stage D (R2): the preview fetch time, when
   // the caller carried it (eBay batches only).
   let fetchedAt: string | undefined;
+  // Phase 5, WS1 (C1): the signed preview token, when the caller
+  // carried it (eBay batches only — issued by the eBay preview
+  // route's review phase).
+  let previewToken: string | undefined;
 
   try {
     if (contentType.includes('multipart/form-data')) {
@@ -301,6 +326,9 @@ export async function POST(request: NextRequest) {
       }
       if (typeof validation.data.fetchedAt === 'string') {
         fetchedAt = validation.data.fetchedAt;
+      }
+      if (typeof validation.data.previewToken === 'string') {
+        previewToken = validation.data.previewToken;
       }
       if (validation.data.rows) {
         rows = validation.data.rows as unknown as IntakeRowInput[];
@@ -358,7 +386,20 @@ export async function POST(request: NextRequest) {
       return internalError('Failed to load catalog data for validation');
     }
 
-    const review = reviewIntakeRows(parsedRows, context);
+    const rawReview = reviewIntakeRows(parsedRows, context);
+    // Cycle 3 (M-57) — liveness probe on the preview's listing
+    // URLs (HEAD, 3s per row, best-effort): a dead link is
+    // flagged per-row before approval, an unprovable link reads
+    // 'unverified'. The probe never fails the preview — on any
+    // annotation error the un-annotated review is returned.
+    let review = rawReview;
+    try {
+      review = await annotateLinkLiveness(rawReview, { timeoutMs: 3000 });
+    } catch (err) {
+      logger.warn('admin.intake: link-liveness probe failed, returning un-annotated review', {
+        error: String(err),
+      });
+    }
     return apiSuccess({
       source: INTAKE_SOURCE,
       priceNote:
@@ -449,19 +490,89 @@ export async function POST(request: NextRequest) {
     // at approve time, when the check happened at preview.
     // Manual-intake rows never stamp: their prices were typed in,
     // never checked.
-    // FINAL 100% (W3, F-P1-14): resolved through
-    // resolveIntakeDataFreshness (services/intake-evidence.ts) —
-    // explicit freshness from intake evidence only. A null return
-    // means "no check date exists": the column is omitted and the
-    // DB default (now(), migration 002) still stamps on create.
-    // Only a migration can remove that default; the response and
-    // audit log below record the stamp as unattributed for manual
-    // rows instead of letting the default pass as a validation
-    // date.
-    const checkedAt = resolveIntakeDataFreshness(
-      source as typeof INTAKE_SOURCE | typeof EBAY_INTAKE_SOURCE,
-      fetchedAt
-    );
+    // Phase 5, WS1 (C1): the check time now comes ONLY from the
+    // server-signed preview token (resolveBoundIntakeVerification
+    // below) — the client's `fetchedAt` string is never trusted
+    // on its own. A batch with no verifiable binding has
+    // checkedAt null and inserts UNVERIFIED; a batch whose
+    // presented token fails verification is rejected before
+    // anything is inserted.
+    const bindingDecision = await resolveBoundIntakeVerification({
+      source,
+      previewToken: previewToken ?? null,
+      rows,
+      fetchedAt: fetchedAt ?? null,
+      isConsumed: async (jti) => {
+        const store = getProcessPreviewConsumptionStore();
+        if (store.isConsumed(jti)) return true;
+        return isPreviewTokenConsumedInAuditLog(service, jti);
+      },
+    });
+    if (bindingDecision.verdict === 'reject') {
+      return badRequest(
+        `Approve rejected — preview binding failed: ${bindingDecision.reason}`
+      );
+    }
+    // Phase 5.5, Task D (C1) — reserve the token with the ATOMIC
+    // database claim (the authority for single-use), before the
+    // insert loop: a second approve carrying the same token must
+    // fail even if this batch inserts nothing. A burned token
+    // costs one fresh preview (one eBay call), never a verified
+    // stamp. Fail CLOSED — a missing table (42P01), a missing
+    // row, a database error, or a lost race NEVER falls back to
+    // memory-only security: the approve is rejected and nothing
+    // is inserted. 'already-consumed' / 'binding-not-recorded' →
+    // 400; 'bindings-table-missing' / 'claim-unavailable' → 503.
+    // Dependency order: secret → bindings DDL → this wiring →
+    // approve test → migration 045 (gates the visible outcome).
+    // The in-process store below is belt-and-braces only: it
+    // records the burn so THIS instance refuses the token even
+    // before the next read — it never decides alone.
+    if (bindingDecision.verdict === 'eligible' && bindingDecision.tokenId) {
+      const claim = await claimPreviewBindingConsumed(service, bindingDecision.tokenId);
+      if (!claim.claimed) {
+        // The response verdict carries the claim outcome as
+        // `rejected-<reason>`, matching the `rejected-<reason>`
+        // naming from resolveBoundIntakeVerification. (No audit
+        // row is written for a rejected claim — same as a
+        // verify-reject today, which also returns before the
+        // audit step; the rejection reason is in the message.)
+        let claimStatus = 'rejected-claim-unavailable';
+        let claimDetail = 'the binding claim is unavailable (database error)';
+        if (claim.reason === 'already-consumed') {
+          claimStatus = 'rejected-already-consumed';
+          claimDetail = 'the token was already spent';
+        } else if (claim.reason === 'binding-not-recorded') {
+          claimStatus = 'rejected-binding-not-recorded';
+          claimDetail = 'no binding was recorded for this token';
+        } else if (claim.reason === 'bindings-table-missing') {
+          claimStatus = 'rejected-bindings-table-missing';
+          claimDetail =
+            'the preview-bindings table is missing (owner step: apply the bindings DDL)';
+        }
+        const message =
+          `Approve rejected — preview binding claim failed (${claimStatus}): ` +
+          `${claimDetail} — nothing inserted`;
+        if (
+          claim.reason === 'already-consumed' ||
+          claim.reason === 'binding-not-recorded'
+        ) {
+          return badRequest(message);
+        }
+        return serviceUnavailable(message);
+      }
+      getProcessPreviewConsumptionStore().markConsumed(bindingDecision.tokenId);
+    }
+    const checkedAt = bindingDecision.checkedAt;
+    // Provenance actually proven: only an eligible binding proves
+    // the eBay origin. A downgraded eBay batch records
+    // 'manual-intake' on the rows + price history — the eBay
+    // channel stays in the audit log as the CLAIMED source, with
+    // the binding reason attached, never as a proven fact.
+    const provenPriceSource =
+      bindingDecision.verdict === 'eligible'
+        ? (source as typeof INTAKE_SOURCE | typeof EBAY_INTAKE_SOURCE)
+        : INTAKE_SOURCE;
     // FINAL 100% (W3, F-P1-35): currency code per id, for the
     // price-history row the approve now records. Best-effort: a
     // failed lookup falls back to 'USD' for the history row only.
@@ -479,21 +590,46 @@ export async function POST(request: NextRequest) {
     // rows skipped with their reason, for the response/audit log.
     let priceHistoryRecorded = 0;
     const priceHistorySkipped: Array<{ row: number; reason: string }> = [];
+    // Phase 5, WS1 (C1) — per-product gate outcome (slug ->
+    // {verified, reason}), for the response verdict below. A row
+    // is verified ONLY when markProductVerified updated it after
+    // the 9-point gate passed on the live rows.
+    const gateOutcomes = new Map<string, { verified: boolean; reason: string }>();
 
     for (const plan of plans) {
-      // Section 17, Stage C items 14–15: the product is born
-      // PENDING with its verification stamp — never public on
-      // insert. It flips to 'published' only after the merchant
-      // listing is in (the publish step below). Until migration
-      // 045 is applied the new columns do not exist: the insert
-      // retries without them (42703) and the row is public as
-      // before — the approve never fails over an unapplied
-      // migration.
-      const verification = priceVerificationForIntakeSource(
-        // Validated above to be one of the two known sources.
-        source as typeof INTAKE_SOURCE | typeof EBAY_INTAKE_SOURCE,
-        checkedAt
-      );
+      // Phase 3 (G8) — live identity guard. `reviewIntakeRows`
+      // above validates against a snapshot loaded before any
+      // insert, so two rows in THIS batch with the same identity
+      // (or a row racing a concurrent approve) both pass review.
+      // The fail-closed pipeline matcher runs per row, live, and
+      // holds duplicates and matcher failures instead of inserting
+      // a second row for the same product. Held rows land in
+      // `skipped[]` with the reason — the batch itself continues.
+      const identity = await checkProductIdentity(service, {
+        name: plan.product.name,
+        slug: plan.product.slug,
+        brand: plan.product.brand,
+        gtin: plan.product.gtin ?? null,
+        modelNumber: plan.product.model_number ?? null,
+      });
+      if (!identity.ok) {
+        skipped.push({ row: plan.rowNumber, reason: identity.reason });
+        continue;
+      }
+
+      // Phase 5, WS1 (C1) — rows are born UNVERIFIED. The old
+      // code stamped 'verified' here directly, from the
+      // client-carried check time, without ever calling the
+      // 9-point gate. Only markProductVerified (after the
+      // listing insert, below) may confer 'verified', and only
+      // for an eligible preview binding. The price source is the
+      // PROVEN source: a downgraded eBay batch records
+      // 'manual-intake', never an unproven eBay claim.
+      const verification = {
+        priceVerificationStatus: 'unverified' as const,
+        priceSource: provenPriceSource,
+        priceVerifiedAt: null as string | null,
+      };
       const productBase = {
         name: plan.product.name,
         slug: plan.product.slug,
@@ -577,6 +713,65 @@ export async function POST(request: NextRequest) {
       }
 
       const productId = (product as { id: string }).id;
+      // Phase 4 (security, M8) — post-insert re-guard. The live
+      // guard above ran BEFORE the insert, so a twin inserted by
+      // a concurrent approve (or an earlier row of this batch)
+      // between the guard and this insert is invisible to it — and
+      // there is no UNIQUE(gtin) index to catch it (owner-gated
+      // migration candidate, see OWNER_ACTION_CHECKLIST.md). Re-run
+      // the guard excluding the new row: a twin now flags the row
+      // in `skipped[]` for manual review. The row is NOT
+      // auto-deleted — a fuzzy match could be a false positive,
+      // and the admin decides which row is canonical. It stays
+      // PENDING (never flipped to published below), so it cannot
+      // go public as a duplicate; in legacy mode (045 unapplied)
+      // it is visible and the skipped note is the flag.
+      const reGuard = await checkProductIdentity(service, {
+        name: plan.product.name,
+        slug: plan.product.slug,
+        brand: plan.product.brand,
+        gtin: plan.product.gtin ?? null,
+        modelNumber: plan.product.model_number ?? null,
+      }, { excludeProductId: productId });
+      if (!reGuard.ok) {
+        skipped.push({
+          row: plan.rowNumber,
+          reason: `Identity race — a twin appeared after the insert: ${reGuard.reason}`,
+        });
+        continue;
+      }
+      // Phase 2 (orphan prevention, 2026-11-24): product-existence
+      // re-check before the listing write, mirroring the attach
+      // route's "Unknown product" validation. The product row was
+      // inserted by this request, so a missing row here means it
+      // vanished concurrently (or was removed out-of-band) between
+      // the insert and this write — with the live product FK
+      // missing, the listing insert would otherwise succeed and
+      // strand a dangling row. Loud failure: the row is skipped
+      // with an explicit reason AND an admin_audit_logs row
+      // (action catalog_intake_orphan_rejected), so the rejection
+      // is visible in the batch audit trail instead of silent.
+      // The product row itself is left alone — it is still
+      // PENDING, never published without its listing (the publish
+      // flip below runs only after the listing exists), so the
+      // admin can re-approve the batch to retry.
+      const productCheck = await assertProductExists(service, productId);
+      if (!productCheck.exists) {
+        const orphanReason =
+          `Product "${plan.product.slug}" vanished before its listing could be written — no listing created, re-approve to retry` +
+          (productCheck.error ? ` (product lookup failed: ${productCheck.error})` : '');
+        await recordAdminAction(
+          service,
+          auth.userId,
+          'catalog_intake_orphan_rejected',
+          'products',
+          productId,
+          { slug: plan.product.slug, source, reason: orphanReason },
+          getClientIp(request)
+        );
+        skipped.push({ row: plan.rowNumber, reason: orphanReason });
+        continue;
+      }
       // FINAL 100% (W3, F-P1-13): availability is recorded only
       // when the source supplied it. Neither the CSV nor the eBay
       // preview carries availability, so intake listings are
@@ -596,6 +791,18 @@ export async function POST(request: NextRequest) {
         ...(plan.merchantProduct.merchantSku
           ? { merchant_sku: plan.merchantProduct.merchantSku }
           : {}),
+        // Phase 5, WS1 (C1) — the validated listing URL, and the
+        // fetch time the gate reads as the observation time
+        // (last_synced_at, never updated_at). last_synced_at is
+        // set ONLY for an eligible binding: a downgraded row has
+        // no proven fetch, so the gate's current-price leg must
+        // refuse it if it is ever assessed later. Both columns
+        // exist since migration 005, so they ride the base insert
+        // (and its 42703 fallback) safely.
+        ...(plan.merchantProduct.url ? { url: plan.merchantProduct.url } : {}),
+        ...(bindingDecision.verdict === 'eligible' && checkedAt
+          ? { last_synced_at: checkedAt }
+          : {}),
       };
       let mpRes = await service.from('merchant_products').insert({
         ...mpBase,
@@ -609,14 +816,51 @@ export async function POST(request: NextRequest) {
       const { error: mpError } = mpRes;
 
       if (mpError) {
-        // Product exists but has no merchant listing; report it rather
-        // than silently leaving a half-inserted row unflagged.
+        // Phase 4 (security, M4): the merchant-listing insert
+        // failed but the product row was already inserted — delete
+        // it, mirroring the publish-failure cleanup below. Without
+        // this the orphan product stays public in legacy mode (no
+        // status column) with no price and no listing, and a
+        // re-approve would hit the slug unique violation.
+        await service.from('products').delete().eq('id', productId);
         skipped.push({
           row: plan.rowNumber,
-          reason: `Merchant listing failed for "${plan.product.slug}": ${mpError.message}`,
+          reason: `Merchant listing failed for "${plan.product.slug}" — product row removed, re-approve to retry: ${mpError.message}`,
         });
         continue;
       }
+
+      // Phase 5, WS1 (C1) — the 9-point gate at the approve
+      // boundary, on the LIVE rows just written. The rows were
+      // inserted UNVERIFIED; only a passing gate confers
+      // 'verified', on BOTH the products rollup and the listing
+      // row (markProductVerified stamps both). A refusal leaves
+      // both rows UNVERIFIED — the product is still published
+      // (manual-intake semantics), just never shown as verified.
+      // The outcome is recorded per product for the response
+      // verdict below. In legacy mode (045 unapplied) the gate
+      // reports columnsMissing and the row stays as inserted.
+      let gateOutcome: { verified: boolean; reason: string } = {
+        verified: false,
+        reason:
+          bindingDecision.verdict === 'eligible'
+            ? 'gate-not-run'
+            : 'not-eligible-for-verification',
+      };
+      if (bindingDecision.verdict === 'eligible' && checkedAt && !legacyColumns) {
+        const gate = await markProductVerified(service, productId, {
+          source: 'ebay-browse-api',
+          verifiedAt: checkedAt,
+        });
+        if (gate.updated) {
+          gateOutcome = { verified: true, reason: 'gate-passed' };
+        } else if (gate.columnsMissing) {
+          gateOutcome = { verified: false, reason: 'legacy-columns-missing' };
+        } else {
+          gateOutcome = { verified: false, reason: gate.error ?? 'gate-refused' };
+        }
+      }
+      gateOutcomes.set(plan.product.slug, gateOutcome);
 
       // Publish flip: pending → published, only now that the
       // listing exists. Skipped entirely in legacy mode (no status
@@ -701,7 +945,10 @@ export async function POST(request: NextRequest) {
           price: plan.merchantProduct.price,
           currencyCode:
             currencyCodeById.get(plan.merchantProduct.currencyId) ?? 'USD',
-          source: source as typeof INTAKE_SOURCE | typeof EBAY_INTAKE_SOURCE,
+          // Phase 5, WS1 (C1): the PROVEN source — a downgraded
+          // eBay batch records 'manual-intake', never an unproven
+          // eBay claim.
+          source: provenPriceSource,
           observedAt: checkedAt,
         });
         if (historyResult.recorded) {
@@ -740,18 +987,19 @@ export async function POST(request: NextRequest) {
     // gate adds is the verdict, per product, in the response and
     // the audit log — so an admin approving a batch sees which
     // products are fully verified and what each one is missing,
-    // instead of publishing blind. The stamp is recomputed here
-    // (same source + checkedAt as the loop above, so it matches
-    // the row that was written); specs and gallery rows are 0 —
-    // intake writes neither — and the merchant criterion uses the
-    // recorded SKU when the row carried one.
+    // instead of publishing blind.
+    // Phase 5, WS1 (C1): the verdict now reads the ACTUAL
+    // per-product gate outcome recorded in the loop above — not a
+    // recomputed stamp from the client-carried check time. A row
+    // whose gate refused (or never ran) reads unverified here,
+    // exactly as it was stored.
     const planBySlug = new Map(plans.map((p) => [p.product.slug, p]));
-    const approveStamp = priceVerificationForIntakeSource(
-      source as typeof INTAKE_SOURCE | typeof EBAY_INTAKE_SOURCE,
-      checkedAt
-    );
     const verification = inserted.map((slug) => {
       const plan = planBySlug.get(slug);
+      const outcome = gateOutcomes.get(slug) ?? {
+        verified: false,
+        reason: 'not-recorded',
+      };
       const verdict = isFullyVerified({
         name: plan?.product.name ?? null,
         brand: plan?.product.brand ?? null,
@@ -760,15 +1008,21 @@ export async function POST(request: NextRequest) {
         modelNumber: plan?.product.model_number ?? null,
         gtin: plan?.product.gtin ?? null,
         imageUrl: plan?.product.image_url ?? null,
-        priceVerificationStatus: approveStamp.priceVerificationStatus,
-        priceVerifiedAt: approveStamp.priceVerifiedAt,
+        priceVerificationStatus: outcome.verified ? 'verified' : 'unverified',
+        priceVerifiedAt: outcome.verified ? checkedAt : null,
         specCount: 0,
         imageCount: 0,
         merchantCount: 1,
         hasRealMerchantListing: plan?.merchantProduct.merchantSku ? true : null,
         hasPriceSource: true,
       });
-      return { slug, fullyVerified: verdict.fullyVerified, missing: verdict.missing };
+      return {
+        slug,
+        fullyVerified: verdict.fullyVerified,
+        missing: verdict.missing,
+        priceVerified: outcome.verified,
+        verificationReason: outcome.reason,
+      };
     });
     const fullyVerifiedCount = verification.filter((v) => v.fullyVerified).length;
 
@@ -780,7 +1034,11 @@ export async function POST(request: NextRequest) {
     // helper never throws and logs an insert failure via
     // logger.warn, so audit loss stays visible without failing
     // the batch that was already approved.
-    await recordAdminAction(
+    // Phase 4 (security, M6): the audit result is captured — a
+    // failed audit insert is surfaced as `auditLogged: false` in
+    // the response below instead of silently losing the trail for
+    // a batch that confers verification stamps.
+    const audit = await recordAdminAction(
       service,
       auth.userId,
       'catalog_intake_approve',
@@ -788,6 +1046,16 @@ export async function POST(request: NextRequest) {
       null,
       {
         source,
+        // Phase 5, WS1 (C1) — the binding decision for this
+        // batch. `preview_token_id` is the single-use key the
+        // replay lookup searches for (see
+        // isPreviewTokenConsumedInAuditLog); it is recorded only
+        // for an eligible binding.
+        previewBinding: bindingDecision.binding,
+        previewBindingReason: bindingDecision.reason,
+        ...(bindingDecision.tokenId
+          ? { preview_token_id: bindingDecision.tokenId }
+          : {}),
         inserted,
         skipped,
         reviewed: review.summary,
@@ -818,8 +1086,20 @@ export async function POST(request: NextRequest) {
 
     return apiSuccess({
       source,
+      // Phase 5, WS1 (C1) — how this batch's verification was
+      // (or was not) proven. 'verified' means a signed preview
+      // binding held AND the 9-point gate passed per product (see
+      // `verification` below); anything else means every row in
+      // this batch is UNVERIFIED.
+      previewBinding: {
+        status: bindingDecision.binding,
+        reason: bindingDecision.reason,
+      },
       inserted,
       skipped,
+      // Phase 4 (security, M6): false when the audit-log insert
+      // failed — the batch succeeded but its trail is missing.
+      auditLogged: audit?.ok ?? false,
       ...(warnings.length > 0 ? { warnings } : {}),
       // FINAL 100% (W1, F-P1-06) — per-product fully-verified
       // verdict for this batch (see the gate comment above).
@@ -855,16 +1135,21 @@ export async function POST(request: NextRequest) {
       // dropped — the admin re-enters it after applying 055.
       ...(modelNumberUnsupported ? { modelNumberUnsupported: true } : {}),
       ...(source === EBAY_INTAKE_SOURCE
-        ? {
-            // Sections 21–25, Stage D (R2): the label carries the
-            // preview check time when it was recorded; when it
-            // was not carried, the note says so instead of
-            // claiming an approve-time check.
-            checkedAt,
-            priceNote: checkedAt
-              ? `Live eBay asking prices, checked ${checkedAt}. Each approved price was also recorded as a price-history observation (source: ebay-browse-api)${priceHistoryRecorded > 0 ? ` — ${priceHistoryRecorded} recorded` : ''}. No Deal Score and no alerts were created from these listings.`
-              : 'Live eBay asking prices, checked at preview time (the exact check time was not recorded with this batch). Each approved price was also recorded as a price-history observation (source: ebay-browse-api) where a retailer row existed. No Deal Score and no alerts were created from these listings.',
-          }
+        ? bindingDecision.verdict === 'eligible' && checkedAt
+          ? {
+              // Sections 21–25, Stage D (R2): the label carries
+              // the preview check time when it was recorded; when
+              // it was not carried, the note says so instead of
+              // claiming an approve-time check.
+              checkedAt,
+              priceNote: `Live eBay asking prices, checked ${checkedAt}. Each approved price was also recorded as a price-history observation (source: ebay-browse-api)${priceHistoryRecorded > 0 ? ` — ${priceHistoryRecorded} recorded` : ''}. No Deal Score and no alerts were created from these listings.`,
+            }
+          : {
+              // Phase 5, WS1 (C1): no verifiable preview binding
+              // — these rows are UNVERIFIED and must never be
+              // labelled as live-checked prices.
+              priceNote: `Unverified prices — no verifiable preview binding (${bindingDecision.reason}). These rows were inserted as unverified; they carry no live-check claim. No Deal Score and no alerts were created from these listings.`,
+            }
         : {}),
     });
   }

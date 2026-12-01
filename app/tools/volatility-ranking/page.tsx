@@ -42,7 +42,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Price Volatility Ranking — SmartBuy AI',
+  title: 'Price Volatility Ranking',
   description:
     'Which products hold a steady price and which jump around? Ranked by price stability from recorded price history only — standard deviation, range %, and a stability label per product.',
   alternates: {

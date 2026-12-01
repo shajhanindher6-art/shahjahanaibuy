@@ -20,11 +20,11 @@
  *   in the same repro. The live recheck after push re-verifies the
  *   status on the real site.
  * - A1/A2: buildStoreSearchLinks — one link per directory store
- *   (80 local + 4 global = 84) for a brand or category name, every
+ *   (80 local + 5 global = 85) for a brand or category name, every
  *   URL the store's own verified search pattern.
  * - P1-11: the stale helpers live in tests/price-freshness.test.ts;
- *   this file only pins the 84-store count the A1/A2 arithmetic
- *   (10 brands x 84 = 840, 6 categories x 84 = 504) rests on.
+ *   this file only pins the 85-store count the A1/A2 arithmetic
+ *   (10 brands x 85 = 850, 6 categories x 85 = 510) rests on.
  */
 import { describe, it, expect } from 'vitest';
 import { getProductBySlug } from '@/services/products';
@@ -152,14 +152,14 @@ describe('P0-2 taxonomy loader: unknown slug returns null (page 404s)', () => {
 });
 
 describe('A1/A2 store search links', () => {
-  it('builds one link per directory store: 80 local + 4 global = 84', () => {
+  it('builds one link per directory store: 80 local + 5 global = 85', () => {
     expect(LOCAL_STORES).toHaveLength(80);
-    expect(GLOBAL_STORES).toHaveLength(4);
-    expect(ALL_SEARCH_STORES).toHaveLength(84);
-    expect(buildStoreSearchLinks('Apple')).toHaveLength(84);
-    // The audit arithmetic: 10 brands x 84 = 840, 6 categories x 84 = 504.
-    expect(10 * buildStoreSearchLinks('Apple').length).toBe(840);
-    expect(6 * buildStoreSearchLinks('Laptops').length).toBe(504);
+    expect(GLOBAL_STORES).toHaveLength(5);
+    expect(ALL_SEARCH_STORES).toHaveLength(85);
+    expect(buildStoreSearchLinks('Apple')).toHaveLength(85);
+    // The audit arithmetic: 10 brands x 85 = 850, 6 categories x 85 = 510.
+    expect(10 * buildStoreSearchLinks('Apple').length).toBe(850);
+    expect(6 * buildStoreSearchLinks('Laptops').length).toBe(510);
   });
 
   it('links to each store\'s own search for the query, never a SmartBuy URL', () => {
@@ -194,7 +194,7 @@ describe('A1/A2 store search links', () => {
 
   it('URL-encodes multi-word queries', () => {
     const links = buildStoreSearchLinks('Home & Garden');
-    expect(links).toHaveLength(84);
+    expect(links).toHaveLength(85);
     const daraz = links.find(
       (link) =>
         link.store.countryCode === 'PK' && link.store.slug === 'daraz',

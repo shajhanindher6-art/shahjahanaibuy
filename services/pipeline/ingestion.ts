@@ -123,8 +123,30 @@ export interface IngestionResult {
   };
 }
 
+/**
+ * Service-role client for ingestion writes. FAILS LOUD when
+ * SUPABASE_SERVICE_ROLE_KEY is not configured — the anon key is
+ * never a substitute: under RLS it would see zero rows and the
+ * write would be silently lost (same design as
+ * `createSupabaseServiceClient` in lib/supabase/service.ts and
+ * `getServiceRoleClient` in lib/workers/queue.ts). The key is
+ * read at call time (process.env first, then the env snapshot,
+ * so the live value wins over a stale import-time snapshot —
+ * identical in production, where the vars never change after
+ * import) so tests can stub it per-file without a global setup
+ * change that would break the tests pinning the key as unset
+ * (tests/compare-prices.test.ts). Callers: ingestProduct throws
+ * the error to its caller (the queue records the job as failed)
+ * instead of ingesting as anon.
+ */
 function getServiceClient() {
-  return createClient(env.supabaseUrl, env.supabaseServiceRoleKey ?? env.supabaseAnonKey, {
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? env.supabaseServiceRoleKey;
+  if (!serviceKey) {
+    throw new Error(
+      'SUPABASE_SERVICE_ROLE_KEY is not configured; refusing to run ingestion as anon'
+    );
+  }
+  return createClient(env.supabaseUrl, serviceKey, {
     auth: { persistSession: false },
   });
 }

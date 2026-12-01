@@ -28,7 +28,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const fakeAuth = vi.hoisted(() => ({
-  user: null as { id: string } | null,
+  user: null as { id: string; email_confirmed_at?: string | null } | null,
 }));
 
 const fakeService = vi.hoisted(() => ({
@@ -100,7 +100,7 @@ function deleteRequest(body: unknown) {
   // Fresh user per call: the 1/hour bucket is keyed by user id,
   // so reusing one user across tests would 429 the later ones.
   const userId = `test-user-${userCounter}`;
-  fakeAuth.user = { id: userId };
+  fakeAuth.user = { id: userId, email_confirmed_at: '2026-11-27T00:00:00.000Z' };
   return {
     req: new NextRequest('http://localhost/api/v1/account', {
       method: 'DELETE',
@@ -112,7 +112,7 @@ function deleteRequest(body: unknown) {
 }
 
 function deleteRequestAs(userId: string, body: unknown) {
-  fakeAuth.user = { id: userId };
+  fakeAuth.user = { id: userId, email_confirmed_at: '2026-11-27T00:00:00.000Z' };
   return new NextRequest('http://localhost/api/v1/account', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
@@ -140,6 +140,22 @@ describe('DELETE /api/v1/account — route level', () => {
       })
     );
     expect(res.status).toBe(401);
+    expect(fakeService.deleteUserCalls).toHaveLength(0);
+    expect(fakeService.deletedTables).toHaveLength(0);
+  });
+
+  it('rejects an UNCONFIRMED signed-in caller with 403 and deletes nothing (instant signup: sensitive ops stay verified-only)', async () => {
+    // The route's own gate is requireVerifiedEmail, not requireAuth:
+    // a session alone is not enough to delete an account.
+    fakeAuth.user = { id: 'test-user-unconfirmed', email_confirmed_at: null };
+    const res = await DELETE(
+      new NextRequest('http://localhost/api/v1/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmation: 'DELETE' }),
+      })
+    );
+    expect(res.status).toBe(403);
     expect(fakeService.deleteUserCalls).toHaveLength(0);
     expect(fakeService.deletedTables).toHaveLength(0);
   });

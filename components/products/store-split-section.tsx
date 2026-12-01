@@ -76,7 +76,7 @@ function StoreRow({
         <a
           href={buildGoUrl(buildStoreSearchUrl(store, productName))}
           target="_blank"
-          rel="noopener noreferrer"
+          rel="nofollow sponsored noopener noreferrer"
         >
           Search on {store.name}
         </a>

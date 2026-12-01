@@ -22,6 +22,7 @@ import {
   getClientIp,
 } from '@/lib/api/middleware';
 import { isValidEmail } from '@/lib/local-alerts';
+import { validateBody, guestAlertSchema } from '@/lib/api/validation';
 
 import { logApiError } from '@/lib/api/error-logging';
 const VALID_TYPES = ['price_drop', 'back_in_stock', 'deal'] as const;
@@ -38,7 +39,16 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const { email, productId, alertType, targetPrice, guestToken } = body ?? {};
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). The route's
+    // own checks below keep their messages (email format, required
+    // productId, alertType enum, target price > $0 for price_drop).
+    const validation = validateBody(guestAlertSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const { email, productId, alertType, targetPrice, guestToken } =
+      validation.data;
 
     if (!isValidEmail(email)) {
       return badRequest('A valid email address is required');
@@ -46,7 +56,10 @@ export async function POST(request: NextRequest) {
     if (typeof productId !== 'string' || productId.trim() === '') {
       return badRequest('productId is required');
     }
-    if (!VALID_TYPES.includes(alertType)) {
+    if (
+      typeof alertType !== 'string' ||
+      !(VALID_TYPES as readonly string[]).includes(alertType)
+    ) {
       return badRequest('alertType must be one of: price_drop, back_in_stock, deal');
     }
     if (

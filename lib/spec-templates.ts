@@ -290,6 +290,21 @@ export function validateSpecEntries(
       errors.push(`Spec "${key}" takes no unit, got "${unit}"`);
       continue;
     }
+    // Phase 2 — a unit-bearing key is a measurement: its value
+    // must contain a number ("16 GB", "6.1 inch", "200 MP").
+    // A qualitative-only value ("banana" for RAM, "OLED" for
+    // display) is not a measurement — the entry is skipped with
+    // a reason, never stored as if it were one. The check runs
+    // on the normalized value, so "sixteen GB" → "16 GB" passes.
+    // Keys without declared units (processor, OS, …) are free
+    // text and are not checked.
+    const normalizedValue = normalizeSpecValue(value).value;
+    if (templateEntry.units && !/\d/.test(normalizedValue)) {
+      errors.push(
+        `Spec "${key}" value "${value}" has no number (expected a measurement like "16 ${unit ?? templateEntry.units[0]}")`
+      );
+      continue;
+    }
     validEntries.push({
       key,
       // FINAL 100%, F-P2-35 — value normalization at write time:
@@ -299,7 +314,7 @@ export function validateSpecEntries(
       // folding it here would render "16 GB GB". The standalone
       // normalizeSpecValue(value, unit) form is for values whose
       // unit is not stored separately.
-      value: normalizeSpecValue(value).value,
+      value: normalizedValue,
       ...(unit ? { unit } : {}),
     });
   }

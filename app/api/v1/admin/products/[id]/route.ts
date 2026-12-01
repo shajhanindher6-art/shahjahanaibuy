@@ -7,8 +7,10 @@
  *   defined for reads).
  * - PATCH / DELETE: guarded by `requirePermission(...,
  *   'manage:products')` (Sections 21–25, Stage G, G-P1-1) —
- *   admins pass every permission; the merchant role passes this
- *   one (its seeded permission). The edit is recorded in
+ *   only admins pass: `requirePermission` calls `requireAdmin`
+ *   first, so a merchant never reaches the permission check and
+ *   its seeded `manage:products` is unreachable through this
+ *   guard. The edit is recorded in
  *   admin_audit_logs via recordAdminAction (best effort, never
  *   fails the edit).
  * - DELETE: SOFT delete (deleted_at). Catalog rows are never hard
@@ -65,7 +67,7 @@ export async function GET(
   }
 
   try {
-    const { product, columnsMissing } = await getAdminProductById(service, params.id);
+    const { product, columnsMissing } = await getAdminProductById(service, params.id, { adminUserId: auth.userId });
     if (!product) return notFound('Product not found');
     return apiSuccess({ ...product, columnsMissing });
   } catch (err) {
@@ -88,9 +90,15 @@ export async function PATCH(
   const csrf = checkCsrfOrigin(request);
   if (csrf) return csrf;
 
-  // Sections 21–25, Stage G, G-P1-1 — permission-checked guard:
-  // admins pass every permission; the merchant role passes
-  // `manage:products` (its seeded permission).
+  // Sections 21–25, Stage G, G-P1-1 — permission-checked guard.
+  // NOTE (Overnight B3, M-8): the old comment claimed the
+  // merchant role passes `manage:products` here — that is wrong.
+  // `requirePermission` calls `requireAdmin` FIRST, so a merchant
+  // is rejected before the permission check ever runs; the check
+  // only ever passes for admins. The merchant's seeded
+  // `manage:products` is unreachable through this guard (making
+  // it reachable means relaxing requireAdmin — out of scope here;
+  // do NOT restructure requirePermission).
   const auth = await requirePermission(request, 'manage:products');
   if ('error' in auth) return auth.error;
 
@@ -116,7 +124,7 @@ export async function PATCH(
     // includes '' so a truthiness check would not narrow the union).
     if (validated.patch === null) return validationError(validated.error);
 
-    const { product, error } = await updateAdminProduct(service, params.id, validated.patch);
+    const { product, error } = await updateAdminProduct(service, params.id, validated.patch, { adminUserId: auth.userId });
     if (!product) {
       if (error === 'Product not found.') return notFound(error);
       return internalError(error ?? 'Failed to update product');
@@ -154,7 +162,7 @@ export async function DELETE(
   }
 
   try {
-    const { ok, error } = await deleteAdminProduct(service, params.id);
+    const { ok, error } = await deleteAdminProduct(service, params.id, { adminUserId: auth.userId });
     if (!ok) {
       if (error === 'Product not found.') return notFound(error);
       return internalError(error ?? 'Failed to delete product');

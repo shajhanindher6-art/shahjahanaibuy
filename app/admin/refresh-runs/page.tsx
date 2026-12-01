@@ -59,7 +59,7 @@ import { requireAdminPage } from '@/lib/admin-page-guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Price refresh runs — Admin — SmartBuy AI',
+  title: 'Price refresh runs — Admin',
   description:
     'Recorded price refresh runs: last refresh time and failed steps per run. Admin only.',
   robots: {

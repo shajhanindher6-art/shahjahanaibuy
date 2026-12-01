@@ -8,6 +8,8 @@
  * Escaping `<` as \u003c keeps the JSON valid (JSON parsers decode
  * the escape) while making breakout impossible.
  */
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
+
 export function toJsonLd(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
@@ -217,7 +219,14 @@ export function buildArticleJsonLd(
         url: `${siteUrl}/icon-192.png`,
       },
     },
-    ...(post.imageUrl ? { image: post.imageUrl } : {}),
+    ...(post.imageUrl && isRenderableImageUrl(post.imageUrl)
+      // Phase 5 (WS2) — the article image is gated like every
+      // other social/structured-data image: an http:/IP-literal
+      // URL is omitted, never advertised to crawlers. (The only
+      // caller today, app/blog/[slug]/page.tsx, passes no
+      // imageUrl, so this is defence-in-depth for future callers.)
+      ? { image: post.imageUrl }
+      : {}),
   };
 }
 

@@ -41,6 +41,8 @@
  * what it actually read — never a guessed count.
  */
 
+import { validateGtin } from '@/lib/gtin';
+import { validateImageUrl } from '@/lib/image-url';
 import { STALE_PRICE_DAYS, getPriceAgeDays } from '@/lib/price-freshness';
 import type { PriceVerificationStatus } from './price-verification';
 import {
@@ -82,6 +84,15 @@ export interface QualityScoreProductInput {
 export interface QualityScoreContext {
   /** Stored product_attributes rows for the product. */
   specCount?: number | null;
+  /**
+   * Phase 2 — fraction (0..1) of the category spec template's
+   * keys that are stored, from `assessSpecCompleteness`
+   * (lib/spec-templates.ts). When the caller computed it, the
+   * specs dimension scores coverage × 100 instead of the
+   * count bands below; when absent the bands are the fallback.
+   * Null = not measured.
+   */
+  specCoverage?: number | null;
   /** Stored product_images rows for the product. */
   imageCount?: number | null;
   /** merchant_products rows for the product. */
@@ -306,42 +317,29 @@ export function getDataQualityState(input: {
 
 /**
  * GS1 check-digit validation for GTIN-8 / GTIN-12 / GTIN-13 /
- * GTIN-14. Spaces and hyphens are ignored; anything else (letters,
- * wrong length, bad check digit) is invalid. A valid check digit
- * proves the number is well-formed, not that the GTIN is registered
- * or belongs to this product — the score calls it "valid format",
- * never "verified GTIN".
+ * GTIN-14. Phase 2 — this is a delegate to the single GS1
+ * implementation in lib/gtin.ts (the local copy was
+ * behavior-identical and is removed so the two cannot drift).
+ * A valid check digit proves the number is well-formed, not
+ * that the GTIN is registered or belongs to this product — the
+ * score calls it "valid format", never "verified GTIN".
  */
 export function isValidGtin(value: string | null | undefined): boolean {
-  if (typeof value !== 'string') return false;
-  const digits = value.replace(/[\s-]/g, '');
-  if (!/^\d+$/.test(digits)) return false;
-  if (digits.length !== 8 && digits.length !== 12 && digits.length !== 13 && digits.length !== 14) {
-    return false;
-  }
-  const body = digits.slice(0, -1);
-  const check = Number(digits[digits.length - 1]);
-  let sum = 0;
-  // GS1 mod-10: from the right of the body, alternate ×3 / ×1,
-  // starting with ×3 on the digit next to the check digit.
-  for (let i = 0; i < body.length; i++) {
-    const digit = Number(body[body.length - 1 - i]);
-    sum += i % 2 === 0 ? digit * 3 : digit;
-  }
-  return (10 - (sum % 10)) % 10 === check;
+  return validateGtin(value).valid;
 }
 
-/** True for an http(s) URL — the same rule the admin edit form
- *  enforces before an image_url is stored. `data:` / `javascript:`
- *  / relative URLs are not valid product images. */
+/**
+ * True for a valid product image URL.
+ *
+ * Phase 4 (Audit 3): delegates to the canonical
+ * `validateImageUrl` (lib/image-url.ts) — the old local copy was
+ * protocol-only, so `http://localhost/x.jpg` scored as a valid
+ * image (67/100 image points) while the storage validator
+ * rejected it. Scoring and storage now agree on what counts.
+ */
 export function isValidImageUrl(value: string | null | undefined): boolean {
   if (typeof value !== 'string' || value.trim() === '') return false;
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return validateImageUrl(value).valid;
 }
 
 function hasText(value: string | null | undefined): boolean {
@@ -396,14 +394,24 @@ export function computeProductQualityScore(
     dimensions.push(dimension('identity', 'Identity', 15, (points / 15) * 100, missing));
   }
 
-  // Spec completeness (20): bands over the stored attribute count.
-  // No category spec template exists yet (audit §12 #28, another
-  // worker), so bands are absolute counts, not "of N expected".
+  // Spec completeness (20): template coverage when the caller
+  // computed it, count bands as the fallback. The template set
+  // (lib/spec-templates.ts) covers 10 categories, so a product
+  // with 3 of 10 required keys scores 30 — not 70 for "3 specs"
+  // — and a product with all required keys scores 100. When no
+  // coverage was measured the old bands apply (0 → 0, 1–2 → 40,
+  // 3–5 → 70, 6+ → 100).
   {
     const count = context.specCount ?? null;
+    const coverage = context.specCoverage ?? null;
     const missing: string[] = [];
     let score: number;
-    if (count === null || count <= 0) {
+    if (coverage !== null && coverage !== undefined) {
+      const clamped = Math.max(0, Math.min(1, coverage));
+      score = Math.round(clamped * 100);
+      if (clamped === 0) missing.push('specs');
+      else if (clamped < 1) missing.push('more specs');
+    } else if (count === null || count <= 0) {
       score = 0;
       missing.push('specs');
     } else if (count <= 2) {

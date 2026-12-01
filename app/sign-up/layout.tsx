@@ -11,7 +11,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Sign up — SmartBuy AI',
+  title: 'Sign up',
   description:
     'Create a free SmartBuy AI account to track prices, save wishlists, and get price-drop alerts.',
   alternates: {

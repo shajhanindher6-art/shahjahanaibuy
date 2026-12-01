@@ -32,7 +32,7 @@ function daysAgo(n: number): string {
 function createStubSupabase(tables: Record<string, Row[]>): AnySupabaseClient {
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select() {
         return builder;

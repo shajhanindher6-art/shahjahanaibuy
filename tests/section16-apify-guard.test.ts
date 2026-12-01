@@ -30,7 +30,7 @@ import {
 } from '@/services/providers/registry';
 
 function readApifySource(): string {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- intentional: lazy require('node:fs') inside the source-reading helper; kept as written
   const fs = require('node:fs') as typeof import('node:fs');
   return fs.readFileSync(
     `${process.cwd()}/services/providers/apify-provider.ts`,

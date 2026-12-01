@@ -135,6 +135,12 @@ export function mapEbayListingToIntakeRow(
     // GTIN-less, never filled in.
     ...(listing.gtin ? { gtin: listing.gtin } : {}),
     sku: listing.itemId,
+    // Phase 5, WS1 (C1) — the listing URL is the evidence the
+    // price was observed on: review validates its host against
+    // the eBay merchant, approve stores it on
+    // merchant_products.url, and the 9-point gate's product-url
+    // leg reads it back. Without it no eBay row can verify.
+    ...(listing.itemWebUrl ? { listingUrl: listing.itemWebUrl } : {}),
   };
 }
 

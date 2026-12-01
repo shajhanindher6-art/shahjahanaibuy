@@ -26,7 +26,7 @@ export const dynamic = 'force-dynamic';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Creators — SmartBuy AI',
+  title: 'Creators',
   description:
     'Community members who share verified deals. A creator appears here once they have a public storefront and at least one verified deal.',
   alternates: {

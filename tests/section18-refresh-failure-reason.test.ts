@@ -41,20 +41,41 @@ function fakeFreshnessClient(opts: {
   return { client, updates, inserts };
 }
 
+/**
+ * Task 12 (F6): `listRefreshFailures` re-verifies the caller via
+ * `profiles` (`.select(...).eq('id', adminUserId).single()`).
+ * The fake returns this admin row for that table so the assert
+ * passes; `error_log` keeps the configured `result`.
+ */
+const ADMIN_PROFILE_ROW = {
+  role_id: 'role-admin',
+  roles: { name: 'admin', permissions: ['*'] },
+};
+
 function fakeListClient(result: {
   data: unknown;
   error: { code?: string; message?: string } | null;
 }) {
-  return {
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          order: () => ({
-            limit: async () => result,
-          }),
-        }),
+  const profilesChain = {
+    select: () => ({
+      eq: () => ({
+        single: async () => ({ data: ADMIN_PROFILE_ROW, error: null }),
       }),
     }),
+  };
+  return {
+    from: (table: string) =>
+      table === 'profiles'
+        ? profilesChain
+        : {
+            select: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: async () => result,
+                }),
+              }),
+            }),
+          },
   } as unknown as AnySupabaseClient;
 }
 
@@ -151,7 +172,7 @@ describe('listRefreshFailures', () => {
       ],
       error: null,
     });
-    const result = await listRefreshFailures(client);
+    const result = await listRefreshFailures(client, 20, { adminUserId: 'admin-1' });
     expect(result.tableMissing).toBe(false);
     expect(result.error).toBeUndefined();
     // The plain API-error row (no productId) is filtered out.
@@ -171,7 +192,7 @@ describe('listRefreshFailures', () => {
       data: null,
       error: { code: 'PGRST205', message: 'Could not find the table' },
     });
-    const result = await listRefreshFailures(client);
+    const result = await listRefreshFailures(client, 20, { adminUserId: 'admin-1' });
     expect(result.tableMissing).toBe(true);
     expect(result.failures).toEqual([]);
     expect(result.error).toBeUndefined();
@@ -182,7 +203,7 @@ describe('listRefreshFailures', () => {
       data: null,
       error: { code: '42501', message: 'permission denied' },
     });
-    const result = await listRefreshFailures(client);
+    const result = await listRefreshFailures(client, 20, { adminUserId: 'admin-1' });
     expect(result.tableMissing).toBe(false);
     expect(result.failures).toEqual([]);
     expect(result.error).toBe('permission denied');

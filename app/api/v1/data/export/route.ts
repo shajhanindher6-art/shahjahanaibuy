@@ -15,7 +15,7 @@ import {
   apiSuccess,
   internalError,
 } from '@/lib/api/responses';
-import { logApiRequest, rateLimitResponse, requireAuth } from '@/lib/api/middleware';
+import { logApiRequest, rateLimitResponse, requireVerifiedEmail } from '@/lib/api/middleware';
 import {
   buildExportDocument,
   buildExportSection,
@@ -23,6 +23,7 @@ import {
   type UserDataExport,
 } from '@/lib/data-export';
 import { isMissingTableError } from '@/lib/buy-list';
+import { getBillingHistory } from '@/services/stripe';
 
 import { logApiError } from '@/lib/api/error-logging';
 export const dynamic = 'force-dynamic';
@@ -55,7 +56,7 @@ async function readSection(
 export async function GET(request: NextRequest) {
   logApiRequest(request, { endpoint: 'data.export' });
 
-  const auth = await requireAuth(request);
+  const auth = await requireVerifiedEmail(request);
   if ('error' in auth) return auth.error;
 
   const limited = await rateLimitResponse(`data-export:${auth.userId}`, 5, 3_600_000);
@@ -107,7 +108,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const [alerts, buyList, savings, searchHistory, referralLinks, productViews, userPreferences] = await Promise.all([
+    const [alerts, buyList, savings, searchHistory, referralLinks, productViews, userPreferences, subscriptions, billingHistory] = await Promise.all([
       readSection(
         supabase,
         'alerts',
@@ -158,10 +159,31 @@ export async function GET(request: NextRequest) {
         'id, budget_min, budget_max, favorite_brands, favorite_categories, preferred_retailers, notification_email, notification_push, created_at, updated_at',
         userId
       ),
+      // N-L-01 — billing sections (Brief 1): the user's own
+      // subscription row (migration 009; same explicit column list
+      // as app/api/v1/subscriptions/route.ts, minus user_id — the
+      // document is already keyed by userId) and payment history
+      // via the existing getBillingHistory service (migration 012;
+      // up to 50 rows, [] on error). Both read through the same
+      // fail-safe pattern: a missing table is an empty section,
+      // never a failed export. No secrets in either section: no
+      // Stripe keys, no tokens — only the user's plan/status and
+      // invoice records.
+      readSection(
+        supabase,
+        'subscriptions',
+        'id, plan, status, stripe_customer_id, stripe_subscription_id, stripe_price_id, current_period_start, current_period_end, cancel_at_period_end, trial_end, created_at, updated_at',
+        userId
+      ),
+      getBillingHistory(supabase, userId),
     ]);
 
+    // The shared UserDataExport['sections'] type (lib/data-export.ts)
+    // lists the two N-L-01 billing sections as optional keys, so
+    // this 12-section object is annotated — the type and the route
+    // can no longer drift apart silently.
     const sections: UserDataExport['sections'] = {
-      profile: profileRows.length > 0 ? buildExportSection(profileRows) : emptyExportSection(),
+      profile: profileRows.length > 0 ? buildExportSection(profileRows) : emptyExportSection<Row>(),
       wishlists: buildExportSection(wishlists),
       wishlistItems: buildExportSection(wishlistItems),
       alerts: buildExportSection(alerts),
@@ -171,6 +193,8 @@ export async function GET(request: NextRequest) {
       referralLinks: buildExportSection(referralLinks),
       productViews: buildExportSection(productViews),
       userPreferences: buildExportSection(userPreferences),
+      subscriptions: buildExportSection(subscriptions),
+      billingHistory: buildExportSection(billingHistory),
     };
 
     return apiSuccess(buildExportDocument(userId, sections));

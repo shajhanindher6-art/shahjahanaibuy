@@ -3,8 +3,8 @@ import type { Metadata } from 'next';
 import { cookies, headers } from 'next/headers';
 import { Inter } from 'next/font/google';
 import { Providers } from '@/components/providers';
-import type { Language } from '@/lib/region';
-import { SUPPORTED_LANGUAGES, isRtlLanguage, isSupportedLanguage } from '@/lib/region';
+import { isRtlLanguage } from '@/lib/region';
+import { loadServerLocale } from '@/lib/i18n-server';
 import { Toaster } from '@/components/ui/toaster';
 import { ServiceWorkerRegister } from '@/components/pwa/service-worker-register';
 import { InstallPrompt } from '@/components/pwa/install-prompt';
@@ -52,23 +52,25 @@ const inter = Inter({
   variable: '--font-inter',
 });
 
-// hreflang (Section 2 item 13, S2#13 part): x-default + one
-// alternate per supported UI language (lib/i18n.ts dictionaries /
-// lib/region.ts SUPPORTED_LANGUAGES — 20 languages since S5#12). There are NO localized routes — language is chosen
-// client-side (sb-language cookie / localStorage) — so every
-// alternate points at the same canonical URL rather than inventing
-// /de/, /ur/ … paths that do not exist. That is the honest limit
-// of cookie-based i18n: the x-default entry is the useful signal
-// here, and per-language URLs need localized routes first (wave 2).
-// /products/[slug] is dynamic, so it inherits this map and should
-// set its own per-product alternates in its generateMetadata
-// (wave 2 — not this file's scope).
+// hreflang (Section 2 item 13, S2#13 part; L-12 Option B, owner
+// decision 2026-12-01): x-default ONLY. The site has 20 UI
+// languages (lib/i18n.ts dictionaries / lib/region.ts
+// SUPPORTED_LANGUAGES), but there are NO localized routes —
+// language is chosen client-side (sb-language cookie /
+// localStorage) — so there is no translated version of any page
+// to declare per language. The old map pointed every language
+// at the same canonical URL, which declared 21 "versions" of
+// one page; on inheriting routes it pointed at the home URL
+// instead of the page itself (live-verified on /status). The
+// x-default entry is the one honest signal: the home page is
+// the fallback for unmatched languages. Per-language hreflang
+// needs localized routes with genuinely translated page content
+// first (wave 2 trigger) — then this map gains real URLs.
+// /products/[slug] sets its own per-product x-default in its
+// generateMetadata (same rule, product URL as the fallback).
 const languageAlternates: Record<string, string> = {
   'x-default': appConfig.url,
 };
-for (const lang of SUPPORTED_LANGUAGES) {
-  languageAlternates[lang] = appConfig.url;
-}
 
 export const metadata: Metadata = {
   metadataBase: new URL(appConfig.url),
@@ -182,14 +184,13 @@ const structuredData = {
   ],
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // Server-initial region/language for the first-paint flash fix (workstream D):
   // a saved sb-country cookie wins; otherwise Vercel's geo header supplies the
   // detected country. The provider validates both (unknown code → US display
   // region, invalid language → English) and a saved localStorage language still
   // wins client-side, so these props are defaults, never overrides.
   const savedCountry = cookies().get('sb-country')?.value ?? null;
-  const savedLanguage = cookies().get('sb-language')?.value ?? null;
   const geoCountry = headers().get('x-vercel-ip-country');
   // CSP Phase 2 nonce (set per request by middleware.ts). Passed to
   // Providers so client components can put it on their <script>
@@ -197,15 +198,24 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   const nonce = headers().get('x-nonce');
   const initialCountryCode = savedCountry ?? geoCountry ?? null;
   const initialSource = savedCountry ? 'saved' : 'detected';
-  // S5#12 RTL + lang: the saved sb-language cookie is the only
-  // server-known language. A supported saved language sets both
-  // <html lang> and dir (rtl for Arabic); anything else stays
-  // lang="en" dir="ltr". The client provider owns live switching
-  // and flips BOTH lang and dir on change, no reload needed
-  // (components/region/region-provider.tsx sets
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1 — the
+  // server decides the locale before first paint): resolve the
+  // language server-side (saved sb-language cookie, then geo
+  // country -> language, then Accept-Language, then English — see
+  // lib/i18n-server.ts) and AWAIT its dictionary load before
+  // rendering. The await seeds the server-side registry, so the
+  // server pages' synchronous tFor() calls render the right
+  // language, and the dictionary travels to the client via
+  // initialDictionary so the client's first render matches — no
+  // flicker and no hydration mismatch for any visitor the server
+  // can resolve. S5#12 RTL + lang: the resolved language sets both
+  // <html lang> and dir (rtl for Arabic); the client provider owns
+  // live switching and flips BOTH lang and dir on change, no reload
+  // needed (components/region/region-provider.tsx sets
   // document.documentElement.dir in its [language] effect).
-  const htmlLang =
-    savedLanguage && isSupportedLanguage(savedLanguage) ? savedLanguage : 'en';
+  const { language: initialLanguage, dictionary: initialDictionary } =
+    await loadServerLocale();
+  const htmlLang = initialLanguage;
   const htmlDir = isRtlLanguage(htmlLang) ? 'rtl' : 'ltr';
   // Site-wide structured data (S4#15 builders, imported only):
   // WebApplication (existing) + Organization + WebSite in one
@@ -264,7 +274,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
         <Providers
           initialCountryCode={initialCountryCode}
-          initialLanguage={savedLanguage as Language | null}
+          initialLanguage={initialLanguage}
+          initialDictionary={initialDictionary}
           initialSource={initialSource}
           nonce={nonce}
         >

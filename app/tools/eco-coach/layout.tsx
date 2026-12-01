@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI Eco Shopping Coach — SmartBuy AI',
+  title: 'AI Eco Shopping Coach',
   description: 'Set a monthly carbon budget and see how your month is going. Recorded carbon counts first; anything estimated is labeled as an estimate.',
   alternates: {
     canonical: `${appConfig.url}/tools/eco-coach`,

@@ -120,6 +120,70 @@ describe('GET /go — disallowed hosts are rejected, never redirected', () => {
   });
 });
 
+describe('GET /go — CJ tracking hosts redirect (M-10)', () => {
+  // A real CJ linkCode click URL carries a CJ tracking domain as
+  // its host; /go must accept exactly those hosts (and the DHGate
+  // merchant host now in the stores directory) and still refuse
+  // every lookalike. The click is recorded like any other.
+  it.each([
+    ['CJ anrdoezrs.net', 'https://www.anrdoezrs.net/click-1234567-12345678?sid=x'],
+    ['CJ dpbolvw.net', 'https://dpbolvw.net/click-1234567-12345678?sid=x'],
+    ['CJ jdoqocy.com', 'https://www.jdoqocy.com/click-1234567-12345678?sid=x'],
+    ['CJ tkqlhce.com', 'https://tkqlhce.com/click-1234567-12345678?sid=x'],
+    ['CJ kqzyfj.com', 'https://www.kqzyfj.com/click-1234567-12345678?sid=x'],
+    ['DHGate merchant host', 'https://www.dhgate.com/wholesale/search.do?searchkey=macbook+air+13'],
+  ])('%s: 302 to the target exactly', async (_label, target) => {
+    fakeDb.rows.length = 0;
+    const res = await GET(goRequest(goUrl(target)));
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe(target);
+    expect(fakeDb.rows).toHaveLength(1);
+    expect(fakeDb.rows[0]).toMatchObject({ target_url: target });
+  });
+
+  it.each([
+    ['CJ lookalike subdomain', 'https://anrdoezrs.net.evil.com/click-1'],
+    ['CJ host as a subdomain label', 'https://evil.anrdoezrs.net/click-1'],
+    ['CJ stem, wrong TLD', 'https://anrdoezrs.com/click-1'],
+  ])('%s: 400, no Location header, no click recorded', async (_label, target) => {
+    fakeDb.rows.length = 0;
+    const res = await GET(goRequest(goUrl(target)));
+    expect(res.status).toBe(400);
+    expect(res.headers.get('location')).toBeNull();
+    expect(fakeDb.rows).toHaveLength(0);
+  });
+});
+
+describe('CJ tracking allowlist source — exact hosts, never a wildcard (M-10)', () => {
+  const src = readFileSync(
+    join(process.cwd(), 'services/affiliate-geo.ts'),
+    'utf8'
+  );
+
+  it('lists the five CJ tracking hosts explicitly', () => {
+    for (const host of [
+      'anrdoezrs.net',
+      'dpbolvw.net',
+      'jdoqocy.com',
+      'tkqlhce.com',
+      'kqzyfj.com',
+    ]) {
+      expect(src).toContain(`'${host}'`);
+    }
+  });
+
+  it('matches CJ hosts exactly (Set membership, no suffix match)', () => {
+    expect(src).toContain('CJ_TRACKING_HOST_SET.has(');
+    expect(src).not.toContain("'.anrdoezrs");
+    expect(src).not.toContain("'.dpbolvw");
+    expect(src).not.toContain("'.jdoqocy");
+    expect(src).not.toContain("'.tkqlhce");
+    expect(src).not.toContain("'.kqzyfj");
+    expect(src).not.toContain('*.anrdoezrs');
+    expect(src).not.toContain('*.dpbolvw');
+  });
+});
+
 describe('GET /go — invalid targets', () => {
   it('missing target → 400', async () => {
     const res = await GET(goRequest('http://localhost/go'));

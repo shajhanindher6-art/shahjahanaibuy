@@ -16,6 +16,7 @@
  */
 
 import { cookies } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { isSupportedLanguage, type Language } from '@/lib/region';
 import { tFor } from '@/lib/i18n';
 import type { Metadata } from 'next';
@@ -32,7 +33,7 @@ import { PageJsonLd } from '@/components/seo/page-json-ld';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'EMI Calculator — SmartBuy AI',
+  title: 'EMI Calculator',
   description:
     'Monthly installment, total payable, and total interest for any price, at the interest rate your lender quoted. No rate is preset — you enter it.',
   alternates: {
@@ -68,7 +69,12 @@ interface EmiCalculatorProps {
  */
 function toolLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default function EmiCalculatorPage({ searchParams }: EmiCalculatorProps) {

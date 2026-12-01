@@ -13,7 +13,7 @@
 
 import type { NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { apiSuccess, badRequest, internalError, notFound, unauthorized } from '@/lib/api/responses';
+import { apiSuccess, badRequest, forbidden, internalError, notFound, unauthorized } from '@/lib/api/responses';
 import { logApiRequest, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { extractApiKey, validateApiKey } from '@/lib/api-keys';
 import { enforceApiQuota } from '@/lib/api-quota';
@@ -31,6 +31,16 @@ export async function GET(request: NextRequest) {
   const presentedKey = extractApiKey(request.headers);
   const keyInfo = presentedKey ? await validateApiKey(presentedKey) : null;
   if (presentedKey && !keyInfo) return unauthorized('Invalid API key');
+
+  // Overnight B3 (L-1) — key scopes are enforced per route: this
+  // route needs 'prices:read' (API_KEY_SCOPES in
+  // lib/api-keys-format.ts, kept in sync with migration 032).
+  // Anonymous access (no key) is unchanged; a presented key
+  // without the scope is denied (403), never silently treated as
+  // anonymous. A key with no scopes grants nothing.
+  if (keyInfo && !keyInfo.scopes.includes('prices:read')) {
+    return forbidden('API key does not have the prices:read scope');
+  }
 
   const limited = await rateLimitResponse(
     keyInfo ? `public-api:key:${keyInfo.keyPrefix}` : `public-api:ip:${getClientIp(request)}`,

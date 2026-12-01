@@ -21,7 +21,7 @@ function readSource(rel: string): string {
 
 describe('Verified-deal legend (C8)', () => {
   it('publishes the fact-check meaning on the deals page badge legend', () => {
-    const src = readSource('app/deals/page.tsx');
+    const src = readSource('components/deals/deals-page-client.tsx');
     expect(src).toContain(
       "import { DEAL_VERIFIED_MEANING } from '@/lib/fact-check'"
     );

@@ -35,7 +35,7 @@ import { describePlatformStatus } from '@/services/platform-status';
 // below changes, update the press page in the same change.
 const PUBLISHED = {
   localStores: 80,
-  globalFallbackStores: 4,
+  globalFallbackStores: 5,
   regions: 61,
   countriesWithLocalStore: 60,
   languages: 20,
@@ -56,12 +56,12 @@ const SEED_MAIN = readFileSync(join(process.cwd(), 'supabase/seed-demo-data.sql'
 const SEED_PART2 = readFileSync(join(process.cwd(), 'supabase/seed-part2-merchants-deals.sql'), 'utf8');
 
 describe('press fact sheet — numbers trace to repo sources', () => {
-  it('stores: 80 local stores + 4 global fallback stores', () => {
+  it('stores: 80 local stores + 5 global fallback stores', () => {
     expect(LOCAL_STORES).toHaveLength(PUBLISHED.localStores);
     expect(GLOBAL_STORES).toHaveLength(PUBLISHED.globalFallbackStores);
-    // The global fallbacks are the four named on /press.
+    // The global fallbacks are the five named on /press.
     expect(GLOBAL_STORES.map((s) => s.name).sort()).toEqual(
-      ['AliExpress', 'Amazon', 'eBay', 'Google Shopping'].sort(),
+      ['AliExpress', 'Amazon', 'DHGate', 'eBay', 'Google Shopping'].sort(),
     );
   });
 

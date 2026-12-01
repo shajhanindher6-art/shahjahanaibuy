@@ -5,8 +5,9 @@
  * REAL generation test: with the placeholder Supabase env from
  * tests/setup.ts (no database, no network) the sitemap must still
  * resolve — every Supabase-backed section fails open to empty —
- * and the result must contain exactly the static + store + find +
- * blog URLs, with zero sample-laptop and zero invented URLs.
+ * and the result must contain exactly the static + store + blog
+ * URLs (+ the /find hub, no query pages — H-04 Strategy A), with
+ * zero sample-laptop and zero invented URLs.
  *
  * The generation test is slow on purpose when the sandbox
  * black-holes the placeholder host: each DB section is bounded by
@@ -62,10 +63,14 @@ describe('sitemap timeout guard (B3)', () => {
 describe('sitemap additions (B6, A3, A4, C1, C9)', () => {
   const text = readSource('app/sitemap.ts');
 
-  it('adds the B6 feeds + embed as static entries', () => {
-    for (const p of ['/rss.xml', '/deals/rss.xml', '/widgets/embed']) {
+  it('adds the B6 feeds as static entries (embed removed in SEO Batch 3)', () => {
+    for (const p of ['/rss.xml', '/deals/rss.xml']) {
       expect(text).toContain(`path: '${p}'`);
     }
+    // SEO Batch 3 (F1): /widgets/embed was a B6 static entry, but it
+    // carries robots noindex (chromeless iframe embed) and a sitemap
+    // must not list a noindex URL — so the entry was removed.
+    expect(text).not.toContain("path: '/widgets/embed'");
   });
 
   it('adds the A3/A4 index pages and the C1 tool as static entries', () => {
@@ -88,11 +93,20 @@ describe('sitemap additions (B6, A3, A4, C1, C9)', () => {
     expect(text).not.toMatch(/\/stores\/[a-z]{2}\//);
   });
 
-  it('derives find pages from the curated terms, never hardcoded', () => {
-    expect(text).toContain('SEARCH_TERMS');
-    expect(text).toContain('function findSitemap');
-    expect(text).toContain('`${baseUrl}/find/${term.slug}`');
-    expect(text).toContain('...findSitemap(baseUrl),');
+  // H-04 Strategy A (owner decision, 2026-12-01): the 500 /find/[query]
+  // pages carry robots noindex, so a sitemap must not list them. The
+  // findSitemap() generator was removed; the /find hub stays as a
+  // static entry. This test replaces the old "derives find pages"
+  // assertion — its intent (no hardcoded /find/ URLs) is kept below.
+  it('lists NO /find/[query] pages (H-04 Strategy A)', () => {
+    expect(text).not.toContain('function findSitemap');
+    expect(text).not.toContain('findSitemap(baseUrl)');
+    expect(text).not.toContain('`${baseUrl}/find/${term.slug}`');
+    expect(text).not.toContain('SEARCH_TERMS');
+    // No hardcoded /find/<slug> URL anywhere in the file; the hub
+    // is the only /find entry and lives in the static list.
+    expect(text).not.toMatch(/\/find\/[a-z0-9-]+\b/);
+    expect(text).toContain("path: '/find'");
   });
 
   it('keeps the sample-laptop exclusion on both DB queries', () => {
@@ -110,12 +124,67 @@ describe('sitemap additions (B6, A3, A4, C1, C9)', () => {
   });
 });
 
+describe('sitemap SEO Batch 1 (H-05, M-09)', () => {
+  const text = readSource('app/sitemap.ts');
+
+  // H-05: /sign-in and /sign-up carry noindex in their layouts, so
+  // they must not be listed in the sitemap. /status and /coming-soon
+  // were deliberately left in place (audit said "consider" only).
+  it('keeps the noindex auth pages OUT of the sitemap (H-05)', () => {
+    expect(text).not.toContain("path: '/sign-in'");
+    expect(text).not.toContain("path: '/sign-up'");
+    expect(text).not.toContain('`${baseUrl}/sign-in`');
+    expect(text).not.toContain('`${baseUrl}/sign-up`');
+    // Out of scope for this batch — still listed, by decision.
+    expect(text).toContain("path: '/status'");
+    expect(text).toContain("path: '/coming-soon'");
+  });
+
+  // M-09: the 10 tool pages that existed as routes but were missing
+  // from the sitemap.
+  const MISSING_TEN = [
+    'compatibility-checker',
+    'deal-stacker',
+    'energy-cost',
+    'negotiation-coach',
+    'own-it-check',
+    'persona-fit',
+    'price-match',
+    'refurbished-checklist',
+    'repairability',
+    'upgrade-advisor',
+  ];
+
+  it('lists all 10 previously missing tool pages (M-09)', () => {
+    for (const tool of MISSING_TEN) {
+      expect(text).toContain(`path: '/tools/${tool}'`);
+    }
+  });
+
+  it('lists every app/tools/*/ route on disk — no tool route is left out', () => {
+    const toolsDir = path.join(process.cwd(), 'app', 'tools');
+    const routesOnDisk = fs
+      .readdirSync(toolsDir, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          fs.existsSync(path.join(toolsDir, entry.name, 'page.tsx'))
+      )
+      .map((entry) => entry.name);
+    // 46 tool routes on disk (audit M-09 count, re-verified here).
+    expect(routesOnDisk.length).toBe(46);
+    for (const tool of routesOnDisk) {
+      expect(text).toContain(`path: '/tools/${tool}'`);
+    }
+  });
+});
+
 describe('sitemap registries behind the new entries', () => {
-  it('store directory enumerates 84 pages with unique paths', () => {
+  it('store directory enumerates 85 pages with unique paths', () => {
     const pages = getAllStorePages();
-    expect(pages.length).toBe(84);
+    expect(pages.length).toBe(85);
     const paths = pages.map((p) => p.path);
-    expect(new Set(paths).size).toBe(84);
+    expect(new Set(paths).size).toBe(85);
     for (const p of ['/stores/pk/daraz', '/stores/us/ebay', '/stores/global/amazon']) {
       expect(paths).toContain(p);
     }
@@ -139,7 +208,7 @@ describe('sitemap registries behind the new entries', () => {
 
 describe('sitemap generation fails open (B3, live behaviour)', () => {
   it(
-    'resolves with static + store + find + blog URLs when the DB is unreachable',
+    'resolves with static + store + blog URLs when the DB is unreachable (find query pages excluded, H-04)',
     async () => {
       const entries = await sitemap();
       const urls = entries.map((e) => e.url);
@@ -151,12 +220,23 @@ describe('sitemap generation fails open (B3, live behaviour)', () => {
         `${SITE}/stores/us/ebay`,
         `${SITE}/stores/global/amazon`,
         `${SITE}/find`,
-        `${SITE}/find/macbook-air-13`,
-        `${SITE}/find/best-laptop-under-500`,
         `${SITE}/tools/coupons-cashback`,
+        // SEO Batch 1 (M-09): the 10 previously missing tool pages.
+        `${SITE}/tools/compatibility-checker`,
+        `${SITE}/tools/deal-stacker`,
+        `${SITE}/tools/energy-cost`,
+        `${SITE}/tools/negotiation-coach`,
+        `${SITE}/tools/own-it-check`,
+        `${SITE}/tools/persona-fit`,
+        `${SITE}/tools/price-match`,
+        `${SITE}/tools/refurbished-checklist`,
+        `${SITE}/tools/repairability`,
+        `${SITE}/tools/upgrade-advisor`,
         `${SITE}/rss.xml`,
         `${SITE}/deals/rss.xml`,
-        `${SITE}/widgets/embed`,
+        // SEO Batch 3 (F1): /widgets/embed is no longer emitted —
+        // it carries robots noindex, and a sitemap must not list
+        // a noindex URL.
         `${SITE}/blog`,
       ]) {
         expect(urls).toContain(u);
@@ -165,9 +245,12 @@ describe('sitemap generation fails open (B3, live behaviour)', () => {
       // Full counts per section (DB sections are empty here — the
       // placeholder host is unreachable — so these are exact).
       const storeUrls = urls.filter((u) => u.startsWith(`${SITE}/stores/`));
-      expect(storeUrls.length).toBe(84);
+      expect(storeUrls.length).toBe(85);
+      // H-04 Strategy A: zero /find/[query] URLs in the sitemap.
       const findUrls = urls.filter((u) => u.startsWith(`${SITE}/find/`));
-      expect(findUrls.length).toBe(500);
+      expect(findUrls.length).toBe(0);
+      expect(urls).not.toContain(`${SITE}/find/macbook-air-13`);
+      expect(urls).not.toContain(`${SITE}/find/best-laptop-under-500`);
       const blogUrls = urls.filter((u) => u.startsWith(`${SITE}/blog/`));
       expect(blogUrls.length).toBe(21);
 
@@ -181,17 +264,28 @@ describe('sitemap generation fails open (B3, live behaviour)', () => {
       // Zero sample-laptop anywhere, zero duplicates, zero /offline.
       expect(urls.filter((u) => u.includes('sample-laptop'))).toEqual([]);
       expect(urls.filter((u) => u.includes('/offline'))).toEqual([]);
+      // SEO Batch 1 (H-05): the noindex auth pages are not listed.
+      expect(urls).not.toContain(`${SITE}/sign-in`);
+      expect(urls).not.toContain(`${SITE}/sign-up`);
       expect(new Set(urls).size).toBe(urls.length);
 
       // Exact total: static entries (STATIC_PAGES + /blog) + blog
-      // posts + store pages + find pages, all from the sources.
+      // posts + store pages, all from the sources. H-04 Strategy A
+      // removed the 500 /find/[query] entries but NOT the /find hub,
+      // so the static count is unchanged at 99 and the total drops
+      // by exactly 500 (was staticCount + 1 + 21 + 85 + 500).
       const staticCount =
         readSource('app/sitemap.ts').match(/^\s*\{ path: '/gm)?.length ?? 0;
       // Section 16 added 10 tool pages (4 P1 + 6 P2 tools), so the
-      // static count moved 82 -> 92; the value is asserted here so
-      // a future page addition fails loudly instead of drifting.
-      expect(staticCount).toBe(92);
-      expect(urls.length).toBe(staticCount + 1 + 21 + 84 + 500);
+      // static count moved 82 -> 92; SEO Batch 1 then removed the 2
+      // noindex auth pages (H-05) and added the 10 missing tool
+      // pages (M-09), so the count moved 92 -> 100; SEO Batch 3
+      // removed the noindex /widgets/embed entry (F1: a sitemap
+      // must not list a noindex URL), so the count moved 100 -> 99.
+      // The value is asserted here so a future page addition fails
+      // loudly instead of drifting.
+      expect(staticCount).toBe(99);
+      expect(urls.length).toBe(staticCount + 1 + 21 + 85 + 0);
     },
     60_000
   );

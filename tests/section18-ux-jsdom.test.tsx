@@ -10,7 +10,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 
 import SignInPage from '@/app/sign-in/page';
@@ -23,6 +23,8 @@ afterEach(cleanup);
 
 const mockSearchParams = vi.hoisted(() => ({ current: new URLSearchParams() }));
 const mockSignIn = vi.hoisted(() => vi.fn());
+const mockSignUp = vi.hoisted(() => vi.fn());
+const mockSignInWithGoogle = vi.hoisted(() => vi.fn());
 const mockSignOut = vi.hoisted(() => vi.fn());
 const mockRouter = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 
@@ -53,8 +55,8 @@ vi.mock('@/features/auth', () => ({
     isLoading: false,
     isAuthenticated: false,
     signIn: mockSignIn,
-    signUp: vi.fn().mockResolvedValue({ success: true }),
-    signInWithGoogle: vi.fn().mockResolvedValue({ success: true }),
+    signUp: mockSignUp,
+    signInWithGoogle: mockSignInWithGoogle,
     signOut: mockSignOut,
     resetPassword: vi.fn(),
     updatePassword: vi.fn(),
@@ -181,9 +183,42 @@ describe('item 62 — Google button on sign-up', () => {
   });
 });
 
+describe('item 62b — sign-up submit actually calls signUp', () => {
+  it('submits email + password + full name and redirects on success', async () => {
+    // Phase 4 (test quality): the signUp mock used to be an
+    // inline vi.fn() with no handle, so no test could prove the
+    // form ever called it — a form that silently never called
+    // signUp still passed. This pins the call and its arguments.
+    mockSignUp.mockResolvedValue({ success: true });
+    mockSignInWithGoogle.mockResolvedValue({ success: true });
+    mockRouter.push.mockClear();
+    render(withRegion(<SignUpPage />));
+    fireEvent.change(screen.getByLabelText('Full Name'), {
+      target: { value: 'Test User' },
+    });
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'a@example.com' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'password123' },
+    });
+    fireEvent.submit(
+      screen.getByRole('button', { name: /create account/i }).closest('form')!
+    );
+    await waitFor(() =>
+      expect(mockSignUp).toHaveBeenCalledWith(
+        'a@example.com',
+        'password123',
+        'Test User'
+      )
+    );
+    expect(mockRouter.push).toHaveBeenCalledWith('/dashboard');
+  });
+});
+
 describe('item 63 — sidebar links + sign-out confirm', () => {
   it('links /dashboard/vault and /dashboard/saved-searches', () => {
-    mockSignOut.mockResolvedValue(undefined);
+    mockSignOut.mockResolvedValue({ success: true });
     render(withRegion(<DashboardSidebar />));
     expect(screen.getByRole('link', { name: 'Vault' }).getAttribute('href')).toBe(
       '/dashboard/vault'
@@ -194,7 +229,10 @@ describe('item 63 — sidebar links + sign-out confirm', () => {
   });
 
   it('sign-out asks first, cancels cleanly, and redirects on confirm', async () => {
-    mockSignOut.mockResolvedValue(undefined);
+    // Repair Agent A (A6): signOut() now returns AuthResult, not
+    // void — the mock must resolve the success shape or the
+    // sidebar (correctly) treats it as a failed sign-out.
+    mockSignOut.mockResolvedValue({ success: true });
     mockRouter.replace.mockClear();
     render(withRegion(<DashboardSidebar />));
     expect(screen.queryByRole('alertdialog')).toBeNull();

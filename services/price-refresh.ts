@@ -51,6 +51,43 @@
  * (see app/api/v1/prices/refresh/route.ts). Must run with the
  * service-role client: it reads alerts and wishlist_items across all
  * users, which owner-scoped RLS would hide from an anon client.
+ *
+ * ATOMICITY (Cycle 3, M-70) — no single transaction, by design of
+ * the client: supabase-js has no multi-statement transaction, and
+ * no `rpc()` exists in the refresh/pipeline code, so a mid-run
+ * failure CAN leave a partial run (some products recorded, others
+ * not). A single-RPC design would need a new Postgres function —
+ * an owner-applied migration — and is not attempted here. What
+ * holds instead is compensating idempotency, and it is the property
+ * the run relies on:
+ *
+ *   - Every write is a single statement (atomic on its own).
+ *   - The change check (step 4) is the idempotency key: a history
+ *     row is inserted only when price/availability differ from
+ *     that product+retailer's LATEST row. A re-run after a partial
+ *     failure therefore records exactly the products the first run
+ *     missed, and re-records nothing — it converges instead of
+ *     duplicating (proven by the M-70 test in
+ *     tests/final100-verification-spine.test.ts).
+ *   - The per-product try/catch isolates failures: one product's
+ *     insert failure marks that product failed and never stops the
+ *     others, and the run result reports `failed` so the partial
+ *     run is visible instead of reading as a clean success.
+ *   - `markProductRechecked` (re-check stamp) is idempotent and
+ *     re-runs for every touched product, so a product recorded
+ *     before a crash still gets its failed status cleared on the
+ *     next run.
+ *
+ * Known limit, stated plainly: the AI-cache invalidation runs
+ * only in the run that inserts the new point. If the insert lands
+ * but the invalidation itself fails, the next run sees the price
+ * as unchanged and does not retry the invalidation — the stale AI
+ * rows then live until the next price change (bounded by their
+ * 7-day expires_at). That failure is COUNTED on the run result
+ * (`aiInvalidationFailures`) and logged, so the partial state is
+ * visible instead of silent — but retrying it needs durable
+ * per-product invalidation state, which is out of scope for this
+ * cycle. It is a visibility gap, not a duplicate or a wrong price.
  */
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
@@ -83,6 +120,16 @@ export interface PriceRefreshResult {
    * row). The assumption is counted here, never silent.
    */
   currencyAssumedUsd: number;
+  /**
+   * Cycle 3 (M-70): products whose new price point landed but
+   * whose AI-cache invalidation failed (the stored ai_summaries /
+   * ai_predictions rows could not be deleted). The price is
+   * recorded correctly; the stale AI rows are the partial state,
+   * and the next run will not retry the invalidation (the price
+   * then reads unchanged) — so the failure is counted here and
+   * logged, never silent.
+   */
+  aiInvalidationFailures: number;
   /**
    * FINAL 100% (F-P1-30) — of the `currencyAssumedUsd` rows, how
    * many actually persisted the `currency_assumed` flag on the
@@ -297,6 +344,7 @@ export async function refreshTrackedPrices(
     failed: 0,
     currencyAssumedUsd: 0,
     currencyAssumedPersisted: 0,
+    aiInvalidationFailures: 0,
     nonUsdCurrencies: [],
     loadFailed: false,
     staleFlipped: 0,
@@ -668,13 +716,26 @@ export async function refreshTrackedPrices(
         // invalidated for this product. The next AI read recomputes
         // from the fresh price. Once per product, not once per
         // merchant row. Bookkeeping must never fail the product, so
-        // a failure here is swallowed (it is logged inside
-        // invalidateAiForProduct); the short SWR TTLs bound the
-        // staleness if the delete itself failed.
+        // a throw here is swallowed — but a REPORTED invalidation
+        // failure (the stored rows could not be deleted) is counted
+        // on the run result (Cycle 3, M-70): the price is recorded
+        // but the AI cache is stale, and the next run will not
+        // retry it, so the partial state must be visible.
         try {
-          await invalidateAiForProduct(supabase, productId);
+          const invalidation = await invalidateAiForProduct(supabase, productId);
+          if (invalidation.errors.length > 0) {
+            result.aiInvalidationFailures += 1;
+            logger.warn('refreshTrackedPrices: AI-cache invalidation failed', {
+              productId,
+              errors: invalidation.errors,
+            });
+          }
         } catch {
           // Invalidation is best-effort; the refresh already succeeded.
+          result.aiInvalidationFailures += 1;
+          logger.warn('refreshTrackedPrices: AI-cache invalidation threw', {
+            productId,
+          });
         }
       }
       if (touched) {

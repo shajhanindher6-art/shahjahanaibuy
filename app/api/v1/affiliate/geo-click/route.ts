@@ -41,6 +41,12 @@ import {
   resolveGeoCountryOrNull,
 } from '@/services/affiliate-geo';
 import { LOCAL_STORES, GLOBAL_STORES } from '@/lib/stores';
+import { validateBody, affiliateGeoClickSchema } from '@/lib/api/validation';
+import {
+  buildClickFingerprint,
+  isDuplicateClick,
+  recordClickDedupe,
+} from '@/lib/click-dedupe';
 
 function knownStoreHosts(): Set<string> {
   const hosts = new Set<string>();
@@ -84,7 +90,22 @@ export async function POST(request: NextRequest) {
   let tracked = false;
   try {
     const body: unknown = await request.json().catch(() => null);
-    const obj = (body ?? {}) as Record<string, unknown>;
+    // M-30 (Cycle 2) — schema gate. The beacon NEVER 400s (fail-open
+    // contract: navigation must never break on a bad beacon body), so
+    // a failed schema only logs and falls back to the existing
+    // per-field parsing below, which is already type- and
+    // length-safe (asCappedString). A valid body uses validation.data.
+    const validation = validateBody(affiliateGeoClickSchema, body ?? {});
+    const obj = (
+      validation.success
+        ? (validation.data as unknown as Record<string, unknown>)
+        : (body ?? {})
+    ) as Record<string, unknown>;
+    if (!validation.success) {
+      logger.warn('[affiliate-geo-click] body failed schema validation', {
+        fields: Object.keys(validation.errors),
+      });
+    }
 
     const targetUrl = asCappedString(obj.targetUrl, 2048);
     const productSlug = asCappedString(obj.productSlug, 200);
@@ -112,6 +133,18 @@ export async function POST(request: NextRequest) {
       });
     }
     if (hostOk) {
+      // Cycle 4 (M-55) — duplicate-click prevention, same rule as
+      // /go: a repeat of the same IP + user-agent + target URL
+      // inside 60s is not stored again. The beacon still answers
+      // success (tracked:false — nothing new was stored).
+      const fingerprint = buildClickFingerprint(
+        getClientIp(request),
+        request.headers.get('user-agent'),
+        targetUrl
+      );
+      if (isDuplicateClick(fingerprint)) {
+        logger.warn('[affiliate-geo-click] duplicate click inside window, not stored again');
+      } else {
       // Null when no geo signal resolves — never a guessed country.
       const country = resolveGeoCountryOrNull(
         request.headers.get('x-vercel-ip-country'),
@@ -143,7 +176,9 @@ export async function POST(request: NextRequest) {
           });
         } else {
           tracked = true;
+          recordClickDedupe(fingerprint);
         }
+      }
       }
     }
   } catch {

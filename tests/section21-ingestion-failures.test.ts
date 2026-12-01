@@ -54,14 +54,27 @@ vi.mock('@/lib/supabase/service', () => ({
     if (!state.serviceAvailable) return null;
     return {
       from: (table: string) => {
-        const result: TableResult = state.tables[table] ?? {
-          data: [],
-          error: null,
-        };
+        // Task 12 (F6/H-6): the gated readers re-verify the caller
+        // via `profiles` before touching their table, so the fake
+        // service client returns the admin profile row for that
+        // table (other tables keep their per-test results).
+        const result: TableResult =
+          table === 'profiles'
+            ? (state.tables[table] ?? {
+                data: {
+                  role_id: 'role-admin',
+                  roles: { name: 'admin', permissions: ['*'] },
+                },
+                error: null,
+              })
+            : (state.tables[table] ?? {
+                data: [],
+                error: null,
+              });
         const chain: Record<string, unknown> = {
           then: (resolve: (value: TableResult) => void) => resolve(result),
         };
-        for (const method of ['select', 'eq', 'order', 'limit', 'is']) {
+        for (const method of ['select', 'eq', 'order', 'limit', 'is', 'single']) {
           chain[method] = (..._args: unknown[]) => chain;
         }
         return chain;
@@ -101,17 +114,34 @@ import AdminIngestionFailuresPage from '@/app/admin/ingestion-failures/page';
 function fakeClient(tables: Record<string, TableResult>): AnySupabaseClient {
   return {
     from: (table: string) => {
-      const result: TableResult = tables[table] ?? { data: [], error: null };
+      // Task 12 (F6/H-6): the gated readers re-verify the caller
+      // via `profiles` before touching their table, so the fake
+      // returns the admin profile row for that table (other tables
+      // keep their per-test results).
+      const result: TableResult =
+        table === 'profiles'
+          ? (tables[table] ?? {
+              data: {
+                role_id: 'role-admin',
+                roles: { name: 'admin', permissions: ['*'] },
+              },
+              error: null,
+            })
+          : (tables[table] ?? { data: [], error: null });
       const chain: Record<string, unknown> = {
         then: (resolve: (value: TableResult) => void) => resolve(result),
       };
-      for (const method of ['select', 'eq', 'order', 'limit', 'is']) {
+      for (const method of ['select', 'eq', 'order', 'limit', 'is', 'single']) {
         chain[method] = (..._args: unknown[]) => chain;
       }
       return chain;
     },
   } as unknown as AnySupabaseClient;
 }
+
+// Task 12 (F6/H-6): every gated reader now takes a required
+// `opts: AdminServiceOptions` as its last argument.
+const ADMIN_OPTS = { adminUserId: 'admin-1' };
 
 const missingTable = (code: string): TableResult => ({
   data: null,
@@ -127,7 +157,7 @@ beforeEach(() => {
 describe('listRecentErrors — missing-table contract (048 unapplied)', () => {
   it('PGRST205 → tableMissing true, errors []', async () => {
     const client = fakeClient({ error_log: missingTable('PGRST205') });
-    expect(await listRecentErrors(client, 50)).toEqual({
+    expect(await listRecentErrors(client, 50, ADMIN_OPTS)).toEqual({
       errors: [],
       tableMissing: true,
     });
@@ -135,7 +165,7 @@ describe('listRecentErrors — missing-table contract (048 unapplied)', () => {
 
   it('42P01 → tableMissing true, errors []', async () => {
     const client = fakeClient({ error_log: missingTable('42P01') });
-    expect(await listRecentErrors(client, 50)).toEqual({
+    expect(await listRecentErrors(client, 50, ADMIN_OPTS)).toEqual({
       errors: [],
       tableMissing: true,
     });
@@ -153,7 +183,7 @@ describe('listRecentErrors — missing-table contract (048 unapplied)', () => {
       meta: null,
     };
     const client = fakeClient({ error_log: { data: [row], error: null } });
-    const result = await listRecentErrors(client, 50);
+    const result = await listRecentErrors(client, 50, ADMIN_OPTS);
     expect(result.tableMissing).toBe(false);
     expect(result.errors).toEqual([row]);
   });
@@ -162,7 +192,7 @@ describe('listRecentErrors — missing-table contract (048 unapplied)', () => {
     const client = fakeClient({
       error_log: { data: null, error: { message: 'connection reset' } },
     });
-    const result = await listRecentErrors(client, 50);
+    const result = await listRecentErrors(client, 50, ADMIN_OPTS);
     expect(result.tableMissing).toBe(false);
     expect(result.errors).toEqual([]);
     expect(result.error).toBe('connection reset');
@@ -172,7 +202,7 @@ describe('listRecentErrors — missing-table contract (048 unapplied)', () => {
 describe('listRefreshFailures — product-failure filter (048 unapplied)', () => {
   it('PGRST205 → tableMissing true, failures []', async () => {
     const client = fakeClient({ error_log: missingTable('PGRST205') });
-    expect(await listRefreshFailures(client, 20)).toEqual({
+    expect(await listRefreshFailures(client, 20, ADMIN_OPTS)).toEqual({
       failures: [],
       tableMissing: true,
     });
@@ -194,7 +224,7 @@ describe('listRefreshFailures — product-failure filter (048 unapplied)', () =>
       },
     ];
     const client = fakeClient({ error_log: { data: rows, error: null } });
-    const result = await listRefreshFailures(client, 20);
+    const result = await listRefreshFailures(client, 20, ADMIN_OPTS);
     expect(result.tableMissing).toBe(false);
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]).toMatchObject({
@@ -209,7 +239,7 @@ describe('listRefreshFailures — product-failure filter (048 unapplied)', () =>
     const client = fakeClient({
       error_log: { data: null, error: { message: 'timeout' } },
     });
-    const result = await listRefreshFailures(client, 20);
+    const result = await listRefreshFailures(client, 20, ADMIN_OPTS);
     expect(result.tableMissing).toBe(false);
     expect(result.error).toBe('timeout');
   });
@@ -218,7 +248,7 @@ describe('listRefreshFailures — product-failure filter (048 unapplied)', () =>
 describe('listRefreshRuns + failedStepsOf (040 unapplied)', () => {
   it('PGRST205 → tableMissing true, runs []', async () => {
     const client = fakeClient({ price_refresh_runs: missingTable('PGRST205') });
-    expect(await listRefreshRuns(client, 10)).toEqual({
+    expect(await listRefreshRuns(client, 10, ADMIN_OPTS)).toEqual({
       runs: [],
       tableMissing: true,
     });

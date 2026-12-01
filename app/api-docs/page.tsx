@@ -14,7 +14,7 @@ import { SiteFooter } from '@/components/layout/site-footer';
 import { ANONYMOUS_DAILY_QUOTA, API_QUOTAS } from '@/lib/api-quota';
 
 export const metadata: Metadata = {
-  title: 'API Docs — SmartBuy AI',
+  title: 'API Docs',
   description:
     'SmartBuy AI public read-only API: products, recorded prices and deals. Free, key-optional, rate-limited.',
 };

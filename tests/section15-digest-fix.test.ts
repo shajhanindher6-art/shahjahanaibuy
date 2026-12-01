@@ -8,6 +8,7 @@
  * when a week has passed since the last stored digest.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import {
   generateWeeklyDigest,
   generateWeeklyDigestsForPremiumUsers,
@@ -32,7 +33,10 @@ function seedTables() {
         title: 'Deal A',
         discount_type: 'percentage',
         discount_value: 20,
-        end_at: null,
+        // Phase 5.5 Task A — genuinely live (future end):
+        // generateWeeklyDigest now filters `.gt('end_at', now)`,
+        // so a null end would be excluded, not listed.
+        end_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
         active: true,
         deleted_at: null,
         created_at: new Date().toISOString(),
@@ -73,6 +77,18 @@ function makeClient() {
           return chain;
         },
         gte: () => chain,
+        // Phase 5.5 Task A — honest gt (Postgres semantics: a
+        // NULL end never passes), so the digest expiry filter is
+        // really exercised here, not silently skipped.
+        gt: (col: string, value: unknown) => {
+          filters.push(
+            (r) =>
+              r[col] !== null &&
+              r[col] !== undefined &&
+              String(r[col]) > String(value)
+          );
+          return chain;
+        },
         order: (col: string, opts?: { ascending?: boolean }) => {
           orderBy = { col, asc: opts?.ascending !== false };
           return chain;
@@ -116,8 +132,7 @@ function makeClient() {
       };
       return chain;
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 describe('generateWeeklyDigest honesty (P4-2)', () => {
@@ -135,6 +150,18 @@ describe('generateWeeklyDigest honesty (P4-2)', () => {
     expect(fakeDb.tables.weekly_digests).toHaveLength(1);
     expect(fakeDb.tables.weekly_digests[0].user_id).toBe('user-premium');
     expect(fakeDb.tables.notification_queue).toHaveLength(1);
+  });
+
+  it('never lists an expired deal as a current top deal (Phase 5.5A)', async () => {
+    fakeDb.tables.deals = [
+      {
+        ...fakeDb.tables.deals[0],
+        end_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      },
+    ];
+    const digest = await generateWeeklyDigest(makeClient(), 'user-premium');
+    expect(digest).not.toBeNull();
+    expect(digest?.topDeals).toHaveLength(0);
   });
 
   it('returns null when the digest row was NOT stored (never counted as generated)', async () => {

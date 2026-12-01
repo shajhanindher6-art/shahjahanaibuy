@@ -48,6 +48,30 @@ VALUES
   ('Best Buy', 'best-buy', 'https://www.bestbuy.com', true, 'US')
 ON CONFLICT (slug) DO NOTHING;
 
+-- Pre-flight guard (Phase 2, 2026-11-24, orphan prevention): FAIL
+-- LOUDLY unless all 10 catalog slugs exist as live (not
+-- soft-deleted) products. The merchant_products inserts below
+-- resolve product IDs by slug join, so a missing or partial
+-- catalog would silently match fewer products — and, after a
+-- product regeneration, ON CONFLICT (merchant_id, product_id)
+-- would insert a second set of rows under the new UUIDs instead
+-- of updating the old ones (the exact 31-Oct → 2-Nov failure:
+-- 20 rows became 40). Run seed-products.sql first; never run
+-- this seed against a different product generation.
+DO $$
+DECLARE
+  matched int;
+BEGIN
+  SELECT count(*) INTO matched FROM products
+  WHERE deleted_at IS NULL
+    AND slug IN ('macbook-air-13','galaxy-s24-ultra','sony-wh-1000xm5','dell-xps-13',
+                 'lenovo-thinkpad-x1','bose-quietcomfort-ultra','canon-eos-r10',
+                 'gopro-hero12','garmin-venu-3','logitech-mx-master-3s');
+  IF matched <> 10 THEN
+    RAISE EXCEPTION 'seed pre-flight failed: expected 10 live catalog products, found % — run seed-products.sql first and do not run this seed against a different product generation', matched;
+  END IF;
+END $$;
+
 -- 2. Merchant products --------------------------------------------------
 -- Base demo prices: MacBook 999, Galaxy 1199, Sony 399, Dell 1099,
 -- Lenovo 1399, Bose 429, Canon 979, GoPro 399, Garmin 449, Logitech 99.

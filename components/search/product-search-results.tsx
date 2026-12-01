@@ -28,6 +28,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Price } from '@/components/region/price';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import type {
   GlobalResultEntry,
   LocalFirstSearchData,
@@ -64,7 +65,7 @@ function StoreLinkCard({ store, query }: { store: LocalStoreLink; query: string 
       </CardHeader>
       <CardContent>
         <Button asChild variant="outline">
-          <a href={store.searchUrl} target="_blank" rel="noopener noreferrer">
+          <a href={store.searchUrl} target="_blank" rel="nofollow sponsored noopener noreferrer">
             Search for &ldquo;{query}&rdquo; at {store.storeName}
           </a>
         </Button>
@@ -196,7 +197,14 @@ export function ProductSearchResults({ data, loading, error }: ProductSearchResu
                 <Card key={product.id}>
                   <CardContent className="flex gap-4 p-4">
                     <div className="h-24 w-24 flex-shrink-0 overflow-hidden rounded-lg bg-muted">
-                      {product.imageUrl ? (
+                      {/* Phase 5 (WS2) — canonical render gate.
+                          Raw <img> stays (next/image remotePatterns
+                          allows only Unsplash + Pexels; these are
+                          arbitrary merchant URLs), but the URL must
+                          pass isRenderableImageUrl — https-only, no
+                          IP literal — before it renders. An invalid
+                          URL shows the Search placeholder below. */}
+                      {product.imageUrl && isRenderableImageUrl(product.imageUrl) ? (
                         // Lazy + explicitly sized (Section 10,
                         // 2026-11-11): these thumbnails sit below the
                         // fold in the Global tab and must not block

@@ -31,6 +31,7 @@
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 import { getProviderRegistry, type DataProvider } from '@/services/providers';
 import {
   getProviderHealth,
@@ -148,8 +149,18 @@ function isMissingTableError(error: unknown): boolean {
  * are applied) instead of failing the panel.
  */
 export async function getProviderHealthPanel(
-  supabase: AnySupabaseClient | null
+  supabase: AnySupabaseClient | null,
+  opts: AdminServiceOptions
 ): Promise<ProviderHealthPanel> {
+  // Task 12 (F6/H-6): this panel had NO service-layer check at
+  // all. It now re-verifies the admin before reading any table.
+  // When `supabase` is null no data is read at all (the panel
+  // returns `serviceUnavailable` with empty sections), so there
+  // is nothing to guard on that path — the assert runs only when
+  // a client exists and a read is about to happen.
+  if (supabase) {
+    await assertAdminServiceAccess(supabase, opts.adminUserId);
+  }
   const generatedAt = new Date().toISOString();
   const providers = describeProviderStatuses();
   const tablesMissing: string[] = [];

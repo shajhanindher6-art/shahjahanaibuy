@@ -135,7 +135,7 @@ describe('DealScoreBadge — wired with real dataPoints on the list surfaces', (
   });
 
   it('search and compare mount the badge with real dataPoints', () => {
-    for (const file of ['app/search/page.tsx', 'app/compare/page.tsx']) {
+    for (const file of ['components/search/search-page-client.tsx', 'app/compare/page.tsx']) {
       const source = readFileSync(join(process.cwd(), file), 'utf8');
       expect(source).toContain('DealScoreBadge');
       expect(source).toContain('dataPoints');

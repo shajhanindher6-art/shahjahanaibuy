@@ -155,7 +155,9 @@ export interface MerchantProduct {
    * Section 17, Stage C item 14 (migration 045, unapplied):
    * per-listing price verification. Optional so rows read before
    * the migration keep compiling — services/commerce.ts always
-   * sets them, defaulting to 'unverified' / 'manual-intake'.
+   * sets the status, defaulting to 'unverified'; the source is
+   * ABSENT when unknown (Phase 4: never a fabricated
+   * 'manual-intake' for a value the DB never recorded).
    */
   priceVerificationStatus?: import('@/services/price-verification').PriceVerificationStatus;
   priceSource?: import('@/services/price-verification').PriceSource;

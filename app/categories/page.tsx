@@ -17,6 +17,7 @@
  */
 
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '@/lib/config/env';
@@ -32,11 +33,25 @@ import { EXCLUDED_SLUGS } from '@/lib/public-products';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Browse by category — SmartBuy AI',
+  title: 'Browse by category',
   description:
     'Every category in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
   alternates: {
     canonical: `${appConfig.url}/categories`,
+  },
+  openGraph: {
+    title: 'Browse by category — SmartBuy AI',
+    description:
+      'Every category in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
+    url: `${appConfig.url}/categories`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Browse by category — SmartBuy AI',
+    description:
+      'Every category in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
   },
 };
 
@@ -73,6 +88,8 @@ async function getCategories(): Promise<Array<{ name: string; slug: string; coun
 }
 
 export default async function CategoriesIndexPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const categories = await getCategories();
 
   return (
@@ -120,6 +137,7 @@ export default async function CategoriesIndexPage() {
                   listing URLs on this page. */}
               <script
                 type="application/ld+json"
+                nonce={nonce ?? undefined}
                 dangerouslySetInnerHTML={{
                   __html: toJsonLd(
                     buildItemListJsonLd(

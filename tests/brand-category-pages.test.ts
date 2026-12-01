@@ -220,7 +220,11 @@ describe('buildTaxonomyMetadata', () => {
       { ...applePage, description: 'Apple Inc. products.' },
       SITE
     );
-    expect(meta.description).toBe('Apple Inc. products.');
+    // SEO Batch 2 (M-02, L-03): the recorded description stays the
+    // base, and the real product count + names are appended.
+    expect(meta.description).toBe(
+      'Apple Inc. products. 1 product in the catalog: MacBook Air 13.'
+    );
   });
 
   it('never invents a twitter handle', () => {

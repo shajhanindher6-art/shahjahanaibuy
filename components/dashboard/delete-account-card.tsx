@@ -36,6 +36,11 @@ export function DeleteAccountCard() {
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Task 10 (F4, audit gap D2): set when the account was deleted
+  // but the sign-out after it failed — the only action left is
+  // signing out (the delete button is disabled in that state).
+  const [signOutFailed, setSignOutFailed] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const valid = isValidDeleteConfirmation(confirm);
 
@@ -43,6 +48,7 @@ export function DeleteAccountCard() {
     if (!valid || busy) return;
     setBusy(true);
     setError('');
+    setSignOutFailed(false);
     try {
       const res = await fetch('/api/v1/account', {
         method: 'DELETE',
@@ -55,15 +61,65 @@ export function DeleteAccountCard() {
           (json?.message as string | undefined) ??
             'Account deletion failed. Nothing was deleted — please try again.'
         );
+        setBusy(false);
         return;
       }
-      toast({ title: 'Your account has been deleted.' });
-      await signOut();
-      router.push('/');
     } catch {
       setError('Account deletion failed. Nothing was deleted — please try again.');
+      setBusy(false);
+      return;
+    }
+    // The account is deleted server-side here, so the session is
+    // dead regardless — but a failed sign-out must not look
+    // successful. Check the result: on failure, stay on this
+    // page, show the error, and offer a sign-out retry instead of
+    // redirecting to '/' with a stale local session. The toast
+    // refers to the deletion, which did succeed. `busy` stays on
+    // through the sign-out so the delete button cannot be
+    // double-clicked, and is cleared in the finally on every exit
+    // (no stuck loading state). The catch is belt-and-braces —
+    // the provider's signOut() never throws (Task 10) — so an
+    // unexpected exception here shows the sign-out error, never
+    // the deletion error (the account WAS deleted).
+    toast({ title: 'Your account has been deleted.' });
+    try {
+      const result = await signOut();
+      if (!result.success) {
+        setSignOutFailed(true);
+        setError(
+          result.error ??
+            "Your account was deleted, but we couldn't sign you out. Please sign out below to finish."
+        );
+        return;
+      }
+      router.push('/');
+    } catch {
+      setSignOutFailed(true);
+      setError(
+        "Your account was deleted, but we couldn't sign you out. Please sign out below to finish."
+      );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSignOutRetry() {
+    if (signingOut) return;
+    setSigningOut(true);
+    setError('');
+    try {
+      const result = await signOut();
+      if (!result.success) {
+        setError(
+          result.error ?? "We couldn't sign you out. Check your connection and try again."
+        );
+        return;
+      }
+      router.push('/');
+    } catch {
+      setError("We couldn't sign you out. Check your connection and try again.");
+    } finally {
+      setSigningOut(false);
     }
   }
 
@@ -102,10 +158,15 @@ export function DeleteAccountCard() {
           />
         </div>
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {signOutFailed && (
+          <Button variant="outline" onClick={() => void handleSignOutRetry()} disabled={signingOut}>
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </Button>
+        )}
         <Button
           variant="destructive"
           onClick={() => void handleDelete()}
-          disabled={!valid || busy}
+          disabled={!valid || busy || signOutFailed}
         >
           {busy ? 'Deleting…' : 'Delete my account permanently'}
         </Button>

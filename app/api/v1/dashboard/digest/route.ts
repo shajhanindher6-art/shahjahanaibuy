@@ -38,6 +38,8 @@ import {
 } from '@/services/alternative-recommender';
 import { embedText, isVectorSearchConfigured, productEmbeddingText } from '@/services/visual-search';
 import { getMerchantProducts } from '@/services/commerce';
+import { getLowestMerchantPrices, type CheapestPriceInCurrency } from '@/services/products';
+import { lowestEstimatedUsd } from '@/lib/cheapest-price';
 import { logger } from '@/lib/config/logger';
 
 import { logApiError } from '@/lib/api/error-logging';
@@ -195,27 +197,39 @@ async function vectorRecommendations(
   const candidates: Array<
     BudgetAlternativeCandidate & { basedOnProductId: string; basedOnProductName: string }
   > = [];
+  // H-06 Task 2 — one batched per-currency price lookup for all
+  // matched products: the recommendation's comparable price is the
+  // FX-estimated USD comparison ("≈"), never the raw first
+  // merchant listing's price in an unknown currency.
+  let lowestById = new Map<string, { priceEstimateUsd: number | null; cheapestByCurrency: CheapestPriceInCurrency[] }>();
+  try {
+    const lowestMap = await getLowestMerchantPrices(service, [...matchedById.keys()]);
+    for (const [id, lowest] of lowestMap) {
+      lowestById.set(id, {
+        priceEstimateUsd: lowestEstimatedUsd(lowest),
+        cheapestByCurrency: lowest.cheapestByCurrency,
+      });
+    }
+  } catch {
+    lowestById = new Map();
+  }
   for (let s = 0; s < sources.length; s++) {
     const source = sources[s];
     for (const match of perSource[s] ?? []) {
       const product = matchedById.get(match.product_id);
       if (!product) continue;
-      let lowestPriceUsd: number | null = null;
-      try {
-        const listings = await getMerchantProducts(service, product.id);
-        if (listings.length > 0 && Number.isFinite(listings[0].price)) {
-          lowestPriceUsd = listings[0].price;
-        }
-      } catch {
-        lowestPriceUsd = null;
-      }
+      const candidatePrice = lowestById.get(product.id) ?? {
+        priceEstimateUsd: null,
+        cheapestByCurrency: [],
+      };
       candidates.push({
         id: product.id,
         slug: product.slug,
         name: product.name,
         brand: product.brand,
         similarity: match.similarity,
-        lowestPriceUsd,
+        priceEstimateUsd: candidatePrice.priceEstimateUsd,
+        cheapestByCurrency: candidatePrice.cheapestByCurrency,
         basedOnProductId: source.product.id,
         basedOnProductName: source.product.name,
       });

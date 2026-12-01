@@ -69,4 +69,34 @@ describe('analyzeCjFeed — sample fixture', () => {
     // locks that the field exists and is null for undated files.
     expect(analysis.exportDateFromFilename).toBeNull();
   });
+
+  it('counts duplicate external ids and duplicate GTINs (Phase 1)', async () => {
+    // Fixture: 5 rows — DUP-001 twice (same external id, different
+    // GTIN), GTIN 719192194052 twice (different ids), one row with
+    // no GTIN and no MPN. Duplicate counters have never run on a
+    // real feed (tmp/feeds/ is empty), so this locks their semantics.
+    const analysis = await analyzeCjFeed({
+      file: 'tests/fixtures/cj-sample-duplicates.csv',
+      limit: 0,
+      onlyWithGtin: false,
+    });
+    expect(analysis.processed).toBe(5);
+    expect(analysis.accepted).toBe(5);
+    expect(analysis.skipped).toBe(0);
+    expect(analysis.duplicateExternalIds.count).toBe(1);
+    expect(analysis.duplicateExternalIds.examples).toEqual(['DUP-001']);
+    expect(analysis.duplicateGtins.count).toBe(1);
+    expect(analysis.duplicateGtins.examples).toEqual(['719192194052']);
+    expect(analysis.gtinCoverage).toEqual({ valid: 4, total: 5 });
+    expect(analysis.mpnCoverage).toEqual({ present: 4, total: 5 });
+    expect(analysis.missingIdentifiers).toBe(1);
+    expect(analysis.withIdentifier).toBe(4);
+    expect(analysis.invalidPrices).toBe(0);
+    expect(analysis.missingImages).toBe(0);
+    expect(analysis.missingDescriptions).toBe(0);
+    expect(analysis.invalidAffiliateUrls).toBe(0);
+    expect(analysis.currencyDistribution).toEqual({ USD: 5 });
+    expect(analysis.parseErrors).toBe(0);
+    expect(analysis.exportDateFromFilename).toBeNull();
+  });
 });

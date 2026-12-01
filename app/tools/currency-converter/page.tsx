@@ -7,17 +7,21 @@
  *
  * Server component, no JavaScript needed: the form submits as a
  * plain GET to this same page (?amount=…&from=…&to=…), so the
- * result URL is shareable. Conversion is the pure helper in
- * lib/currency-converter.ts over services/currency.ts.
+ * result URL is shareable. Conversion uses the LIVE daily FX
+ * feed (services/fx-rates.ts, open.er-api.com, no key) when it
+ * is reachable, with the approximate static table as fallback
+ * (Cycle 4, M-59).
  *
- * Honesty: rates are APPROXIMATE static rates, reviewed
- * 2026-11-01/02 — never a live feed. Every result is labelled
- * "≈" with that review date, and the page never claims a live or
+ * Honesty: the feed publishes DAILY rates, never real-time
+ * trading rates. Every result is labelled "≈" with either the
+ * feed's update date ("Live daily rate as of …") or the static
+ * review date (2026-11-01/02), and the page never claims a
  * real-time rate.
  */
 
 import { cookies } from 'next/headers';
-import { isSupportedLanguage, type Language } from '@/lib/region';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
+import { isSupportedLanguage, getRegionByCountry, type Language } from '@/lib/region';
 import { tFor } from '@/lib/i18n';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -31,25 +35,28 @@ import { appConfig } from '@/lib/config/app';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 import {
   convertCurrency,
+  convertCurrencyWithRates,
   formatConvertedAmount,
+  liveRatesNote,
   parseConverterParams,
   RATES_NOTE,
   SUPPORTED_CURRENCIES,
 } from '@/lib/currency-converter';
+import { getFxRates } from '@/services/fx-rates';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Currency Converter — SmartBuy AI',
+  title: 'Currency Converter',
   description:
-    'Convert any amount between 51 currencies — for example $999 to PKR. Approximate static rates, reviewed 2026-11-01/02, never a live rate.',
+    'Convert any amount between 51 currencies — for example $999 to PKR. Live daily rate when available, otherwise approximate static rates (reviewed 2026-11-01/02).',
   alternates: {
     canonical: `${appConfig.url}/tools/currency-converter`,
   },
   openGraph: {
     title: 'Currency Converter — SmartBuy AI',
     description:
-      'Convert any amount between 51 currencies — for example $999 to PKR. Approximate static rates, reviewed 2026-11-01/02, never a live rate.',
+      'Convert any amount between 51 currencies — for example $999 to PKR. Live daily rate when available, otherwise approximate static rates (reviewed 2026-11-01/02).',
     url: `${appConfig.url}/tools/currency-converter`,
     type: 'website',
   },
@@ -57,7 +64,7 @@ export const metadata: Metadata = {
     card: 'summary',
     title: 'Currency Converter — SmartBuy AI',
     description:
-      'Convert any amount between 51 currencies — for example $999 to PKR. Approximate static rates, reviewed 2026-11-01/02, never a live rate.',
+      'Convert any amount between 51 currencies — for example $999 to PKR. Live daily rate when available, otherwise approximate static rates (reviewed 2026-11-01/02).',
   },
 };
 
@@ -76,13 +83,38 @@ interface CurrencyConverterProps {
  */
 function toolLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
-export default function CurrencyConverterPage({ searchParams }: CurrencyConverterProps) {
+export default async function CurrencyConverterPage({ searchParams }: CurrencyConverterProps) {
   const language = toolLanguage();
-  const { amount, from, to, amountError } = parseConverterParams(searchParams);
-  const result = amount !== null ? convertCurrency(amount, from, to) : null;
+  // Cycle 5 (M-82): default the conversion pair to the visitor's
+  // region currency (sb-country cookie, set by middleware geo
+  // detection or the Country Switcher) — a Pakistan visitor
+  // converts FROM PKR (to USD) by default instead of USD-first.
+  // No cookie / unknown country keeps the old USD → PKR default.
+  // Explicit ?from=/ ?to= always win over these defaults.
+  const regionCurrency =
+    getRegionByCountry(cookies().get('sb-country')?.value ?? '')?.currency ?? 'USD';
+  const { amount, from, to, amountError } = parseConverterParams(searchParams, {
+    from: regionCurrency,
+    to: regionCurrency === 'USD' ? 'PKR' : 'USD',
+  });
+  // Cycle 4 (M-59) — live daily FX when the feed answers, static
+  // fallback otherwise (getFxRates never throws: an unreachable
+  // feed returns the static set with source 'static').
+  const fx = await getFxRates();
+  const result =
+    amount !== null
+      ? fx.source === 'live'
+        ? convertCurrencyWithRates(amount, from, to, fx)
+        : convertCurrency(amount, from, to)
+      : null;
   const hasQuery = amount !== null;
 
   return (
@@ -92,7 +124,7 @@ export default function CurrencyConverterPage({ searchParams }: CurrencyConverte
           (Home → AI tools → this tool). */}
       <PageJsonLd
         name="Currency Converter"
-        description="Convert any amount between 51 currencies — for example $999 to PKR. Approximate static rates, reviewed 2026-11-01/02, never a live rate."
+        description="Convert any amount between 51 currencies — for example $999 to PKR. Live daily rate when available, otherwise approximate static rates (reviewed 2026-11-01/02)."
         path="/tools/currency-converter"
         crumbs={[
           { name: 'Home', path: '/' },
@@ -108,7 +140,13 @@ export default function CurrencyConverterPage({ searchParams }: CurrencyConverte
           <p className="mt-2 text-muted-foreground">
             Convert any amount between 51 currencies — handy when a
             price is listed in one currency and you think in another.
-            {RATES_NOTE}
+            {/* The rate note matches the rates actually in use:
+                the live daily note (with the feed's update date)
+                when the feed answered, the static review date
+                (2026-11-01/02) otherwise — the same conditional
+                the result line below uses. Never a real-time
+                claim either way. */}
+            {fx.source === 'live' ? liveRatesNote(fx.fetchedAt) : RATES_NOTE}
           </p>
 
           <form
@@ -193,7 +231,9 @@ export default function CurrencyConverterPage({ searchParams }: CurrencyConverte
                   ? ` · ≈ $${result.usdValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} in between`
                   : ''}
               </p>
-              <p className="mt-2 text-xs text-muted-foreground">{RATES_NOTE}</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {result.source === 'live' ? liveRatesNote(result.fetchedAt) : RATES_NOTE}
+              </p>
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <span className="text-sm text-muted-foreground">
                   Share this conversion:

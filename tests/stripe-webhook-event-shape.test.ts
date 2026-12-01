@@ -22,6 +22,7 @@
  * Stripe stays in TEST mode.
  */
 import { describe, expect, it, vi } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { processWebhookEvent } from '@/services/stripe';
 
 const stripeStub = vi.hoisted(() => ({
@@ -179,8 +180,7 @@ describe('processWebhookEvent under the route\'s real call shape (data IS the St
   it('checkout.session.completed syncs the subscription and sends the email', async () => {
     const client = makeFakeClient();
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       asRouteShape('evt_checkout_1', 'checkout.session.completed', {
         id: 'cs_test_1',
         object: 'checkout.session',
@@ -217,8 +217,7 @@ describe('processWebhookEvent under the route\'s real call shape (data IS the St
   it('customer.subscription.updated syncs the subscription', async () => {
     const client = makeFakeClient();
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       asRouteShape('evt_sub_upd_1', 'customer.subscription.updated', {
         id: 'sub_123',
         object: 'subscription',
@@ -236,8 +235,7 @@ describe('processWebhookEvent under the route\'s real call shape (data IS the St
   it('invoice.paid writes billing history and sends the invoice email', async () => {
     const client = makeFakeClient();
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       asRouteShape('evt_invoice_1', 'invoice.paid', {
         id: 'in_test_1',
         object: 'invoice',
@@ -275,8 +273,7 @@ describe('processWebhookEvent still accepts the { data: { object } } shape', () 
   it('checkout.session.completed works when the object sits under data.object', async () => {
     const client = makeFakeClient();
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       {
         id: 'evt_checkout_2',
         type: 'checkout.session.completed',

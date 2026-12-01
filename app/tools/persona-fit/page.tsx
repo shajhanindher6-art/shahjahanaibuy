@@ -36,6 +36,12 @@ import { StalePriceBadge } from '@/components/products/stale-price-badge';
 import { appConfig } from '@/lib/config/app';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { getLowestMerchantPrices, getProductAttributes } from '@/services/products';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  fxEstimateLine,
+  lowestEstimatedUsd,
+} from '@/lib/cheapest-price';
 import { getCachedProducts, parseAndValidateToolParams } from '@/services/tool-integration';
 import { getUserPreferences } from '@/services/user-preferences';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
@@ -50,7 +56,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Persona Fit Finder — SmartBuy AI',
+  title: 'AI Persona Fit Finder',
   description:
     'Pick a persona and a budget — catalog products that fit, ranked. Scored on category and price only — no specs recorded yet.',
   alternates: {
@@ -129,13 +135,19 @@ export default async function PersonaFitPage({ searchParams }: PersonaFitPagePro
             products.map(async (product) => {
               const lowest = await getLowestMerchantPrices(supabase, [product.id]);
               const attributes = await getProductAttributes(supabase, product.id);
+              const productLowest = lowest.get(product.id);
               return {
                 id: product.id,
                 slug: product.slug,
                 name: product.name,
                 brand: product.brand,
                 category: product.category,
-                priceUsd: lowest.get(product.id)?.price ?? null,
+                // H-06 Task 2 — the budget filter and price
+                // tiebreak compare the FX estimate ("≈"), never raw
+                // prices across currencies; the per-currency
+                // originals ride along for honest rendering.
+                priceEstimateUsd: lowestEstimatedUsd(productLowest),
+                cheapestByCurrency: productLowest?.cheapestByCurrency ?? [],
                 dataFreshness: product.dataFreshness,
                 attributes: attributes.map((a) => ({
                   key: a.key,
@@ -342,10 +354,29 @@ export default async function PersonaFitPage({ searchParams }: PersonaFitPagePro
                           </p>
                         </div>
                         <div className="text-right">
-                          {match.priceUsd !== null ? (
-                            <p className="text-xl font-bold">
-                              ${match.priceUsd.toFixed(2)}
-                            </p>
+                          {match.cheapestByCurrency.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {match.cheapestByCurrency.map((entry) => {
+                                const estimate = fxEstimateLine(entry);
+                                return (
+                                  <div key={entry.currencyCode}>
+                                    <p className="text-xl font-bold">
+                                      {formatAmountInCurrency(entry.price, entry.currencyCode)}
+                                      {entry.currencyAssumed && (
+                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                          · {CURRENCY_NOT_RECORDED_LABEL}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {estimate !== null && (
+                                      <p className="text-xs font-normal text-muted-foreground">
+                                        {estimate}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           ) : (
                             <p className="text-sm font-medium text-muted-foreground">
                               Price not recorded
@@ -387,9 +418,11 @@ export default async function PersonaFitPage({ searchParams }: PersonaFitPagePro
                     </article>
                   ))}
                   <p className="text-xs text-muted-foreground">
-                    Ranked by persona score, then lowest recorded price.
-                    The score counts category fit only until specs are
-                    recorded — it is not a fit percentage.
+                    Ranked by persona score, then lowest FX-estimated USD
+                    price (≈). The score counts category fit only until specs are
+                    recorded — it is not a fit percentage. Budgets are
+                    compared against the FX estimate (≈), never against
+                    raw prices in different currencies.
                   </p>
                 </div>
               )}

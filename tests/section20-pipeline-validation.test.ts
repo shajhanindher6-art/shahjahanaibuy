@@ -24,7 +24,7 @@
  * the CREATE statements are verified by reading the files, not
  * by executing them.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateGtin, normalizeGtin, isValidGtin } from '@/lib/gtin';
@@ -48,7 +48,48 @@ import { validateRawProduct } from '@/services/pipeline/validation';
 import { reviewIntakeRows, type IntakeCatalogContext } from '@/services/catalog-intake';
 import { mapEbayListingToIntakeRow } from '@/services/ebay-intake';
 import { getAdminDataQualitySummary } from '@/services/admin-data-quality';
+// Phase 5.1 — WS3 pattern: ingestProduct and refreshTrackedPrices
+// were dynamically imported INSIDE their tests, so the first test
+// of each describe paid the whole service-module transform +
+// evaluation cost inside its 5 s vitest budget (the EUR currency
+// test timed out at 5791 ms under load). Static imports move that
+// cost into the collect phase, which has no per-test timeout. The
+// vi.mock('@supabase/supabase-js') below is hoisted above these
+// imports, so the mock applies exactly as before. No assertion,
+// no service behaviour, no timeout changed.
+import { ingestProduct } from '@/services/pipeline/ingestion';
+import { refreshTrackedPrices } from '@/services/price-refresh';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
+
+// B1 (Repair Agent B): the mocked Supabase client is built with the
+// service-role key — ingestion/processors fail loud without one, so
+// these tests set a placeholder key. The key is never used against a
+// real database (createClient is mocked in each file).
+// Serial-run isolation (auth audit B1): this placeholder must not
+// leak to later files in the single-fork run — restore the previous
+// value (usually unset) when this file finishes.
+const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= 'test-service-role-key';
+afterAll(() => {
+  if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+});
+
+// Phase 5.1 — WS3 pattern: vitest does not cancel a timed-out
+// test's async work, so a leaked in-flight service call could
+// write into the next test's freshly-reset mock state
+// (ingestState, or a refresh fake client's tables). Every service
+// call below is tracked, and this afterEach awaits all of them
+// before the next test starts. All calls are awaited inside their
+// tests; this is the backstop for the residual leak case.
+const pendingServiceCalls: Array<Promise<unknown>> = [];
+function trackServiceCall<T>(promise: Promise<T>): Promise<T> {
+  pendingServiceCalls.push(promise);
+  return promise;
+}
+afterEach(async () => {
+  await Promise.allSettled(pendingServiceCalls.splice(0));
+});
 
 // ---------------------------------------------------------------------------
 // lib/gtin.ts
@@ -560,6 +601,24 @@ describe('validateRawProduct GTIN + image wiring', () => {
     const bad2 = validateRawProduct({ ...base, images: ['javascript:alert(1)'] });
     expect(bad2.success).toBe(false);
   });
+
+  it('rejects a data: variant imageUrl — same rule as top-level images[] (Audit 3)', () => {
+    const bad = validateRawProduct({
+      ...base,
+      variants: [{ name: '16 GB', imageUrl: 'data:image/png;base64,AAAA' }],
+    });
+    expect(bad.success).toBe(false);
+    const badHttp = validateRawProduct({
+      ...base,
+      variants: [{ name: '16 GB', imageUrl: 'http://example.com/v.jpg' }],
+    });
+    expect(badHttp.success).toBe(false);
+    const good = validateRawProduct({
+      ...base,
+      variants: [{ name: '16 GB', imageUrl: 'https://example.com/v.jpg' }],
+    });
+    expect(good.success).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -763,8 +822,7 @@ describe('ingestProduct gate (§12 #26)', () => {
   });
 
   it('rejects a thin new product (name only, price 0) before any write', async () => {
-    const { ingestProduct } = await import('@/services/pipeline/ingestion');
-    const result = await ingestProduct(
+    const result = await trackServiceCall(ingestProduct(
       {
         externalId: 'ext-thin',
         retailerSlug: 'amazon',
@@ -774,7 +832,7 @@ describe('ingestProduct gate (§12 #26)', () => {
         availability: 'unknown',
       } as never,
       'test-provider'
-    );
+    ));
     expect(result.success).toBe(false);
     expect(result.action).toBe('rejected');
     expect(result.errors?.join(' ')).toContain('confidence score 15');
@@ -782,8 +840,7 @@ describe('ingestProduct gate (§12 #26)', () => {
   });
 
   it('creates a full product as born-pending + unverified', async () => {
-    const { ingestProduct } = await import('@/services/pipeline/ingestion');
-    const result = await ingestProduct(FULL_RAW, 'test-provider');
+    const result = await trackServiceCall(ingestProduct(FULL_RAW, 'test-provider'));
     expect(result.success).toBe(true);
     expect(result.action).toBe('created');
     expect(ingestState.productInserts).toHaveLength(1);
@@ -794,8 +851,7 @@ describe('ingestProduct gate (§12 #26)', () => {
   });
 
   it('records the price point with merchant-feed provenance', async () => {
-    const { ingestProduct } = await import('@/services/pipeline/ingestion');
-    await ingestProduct(FULL_RAW, 'test-provider');
+    await trackServiceCall(ingestProduct(FULL_RAW, 'test-provider'));
     expect(ingestState.priceHistoryInserts).toHaveLength(1);
     expect(ingestState.priceHistoryInserts[0]).toMatchObject({
       currency: 'USD',
@@ -806,11 +862,10 @@ describe('ingestProduct gate (§12 #26)', () => {
 
   it('retries the product insert without the 045 columns on 42703', async () => {
     ingestState.productInsertError = { message: 'column "status" does not exist', code: '42703' };
-    const { ingestProduct } = await import('@/services/pipeline/ingestion');
     // The mock answers 42703 on EVERY products single() call, so
     // the retry also fails — but the retry must have happened
     // (two product inserts recorded: with-status, then legacy).
-    const result = await ingestProduct(FULL_RAW, 'test-provider');
+    const result = await trackServiceCall(ingestProduct(FULL_RAW, 'test-provider'));
     expect(result.success).toBe(false);
     expect(ingestState.productInserts).toHaveLength(2);
     expect(ingestState.productInserts[0]).toHaveProperty('status', 'pending');
@@ -939,7 +994,6 @@ function refreshFakeClient(seed: Record<string, FRow[]>): {
 
 describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
   it('records the listing currency (EUR), not hardcoded USD', async () => {
-    const { refreshTrackedPrices } = await import('@/services/price-refresh');
     const { client, tables } = refreshFakeClient({
       alerts: [{ product_id: 'p1', active: true }],
       wishlist_items: [],
@@ -965,7 +1019,7 @@ describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
       ai_summaries: [],
       ai_predictions: [],
     });
-    const result = await refreshTrackedPrices(client);
+    const result = await trackServiceCall(refreshTrackedPrices(client));
     expect(result.inserted).toBe(1);
     expect(tables.price_history).toHaveLength(2);
     const inserted = tables.price_history[1];
@@ -975,7 +1029,6 @@ describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
   });
 
   it('defaults explicitly to USD when the listing has no currency_id', async () => {
-    const { refreshTrackedPrices } = await import('@/services/price-refresh');
     const { client, tables } = refreshFakeClient({
       alerts: [{ product_id: 'p1', active: true }],
       wishlist_items: [],
@@ -1001,13 +1054,12 @@ describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
       ai_summaries: [],
       ai_predictions: [],
     });
-    const result = await refreshTrackedPrices(client);
+    const result = await trackServiceCall(refreshTrackedPrices(client));
     expect(result.inserted).toBe(1);
     expect(tables.price_history[1].currency).toBe('USD');
   });
 
   it('flags a 100% spike as suspicious instead of inserting it as normal', async () => {
-    const { refreshTrackedPrices } = await import('@/services/price-refresh');
     const { client, tables } = refreshFakeClient({
       alerts: [{ product_id: 'p1', active: true }],
       wishlist_items: [],
@@ -1033,13 +1085,12 @@ describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
       ai_summaries: [],
       ai_predictions: [],
     });
-    const result = await refreshTrackedPrices(client);
+    const result = await trackServiceCall(refreshTrackedPrices(client));
     expect(result.inserted).toBe(1);
     expect(tables.price_history[1].suspicious_change).toBe(true);
   });
 
   it('does NOT move data_freshness / next_refresh_at on an unchanged re-read', async () => {
-    const { refreshTrackedPrices } = await import('@/services/price-refresh');
     const { client, tables, updates } = refreshFakeClient({
       alerts: [{ product_id: 'p1', active: true }],
       wishlist_items: [],
@@ -1072,7 +1123,7 @@ describe('refreshTrackedPrices (§12 #41/#42/#43)', () => {
       ai_summaries: [],
       ai_predictions: [],
     });
-    const result = await refreshTrackedPrices(client);
+    const result = await trackServiceCall(refreshTrackedPrices(client));
     expect(result.unchanged).toBe(1);
     expect(result.inserted).toBe(0);
     // The re-check clears status only — the freshness stamp is untouched.
@@ -1103,6 +1154,21 @@ class DQFakeQuery {
   select(cols: string): this {
     this.selectCols = cols;
     return this;
+  }
+  eq(): this {
+    return this;
+  }
+  // Task 12 (F6): getAdminDataQualitySummary re-verifies the caller
+  // via the profiles → roles join (.eq('id', …).single()) before
+  // touching any table — answer that check as an admin.
+  async single(): Promise<{ data: unknown; error: unknown }> {
+    if (this.table === 'profiles') {
+      return {
+        data: { role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } },
+        error: null,
+      };
+    }
+    return { data: null, error: null };
   }
   is(): this {
     return this;
@@ -1175,7 +1241,7 @@ describe('getAdminDataQualitySummary (§12 #44 wiring)', () => {
       ],
       product_images: [{ product_id: 'p1' }],
     });
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.historyProvenanceMissing).toBe(false);
     expect(summary.historyCoverage.p1).toEqual({
       points: 3,
@@ -1212,7 +1278,7 @@ describe('getAdminDataQualitySummary (§12 #44 wiring)', () => {
       },
       true
     );
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.historyProvenanceMissing).toBe(true);
     expect(summary.historyCoverage).toEqual({});
     expect(summary.sourceReliability).toEqual({});

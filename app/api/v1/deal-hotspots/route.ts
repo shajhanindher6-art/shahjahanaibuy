@@ -4,6 +4,13 @@
  * and deal-start events. Public, no auth: the events are aggregate
  * public catalog data.
  *
+ * Phase 5.5 Task A — the grid is HISTORY, not live offers: the
+ * route reads deals with `includeExpired: true` so expired deals'
+ * start events stay on the calendar, and `buildDealHotspots`
+ * splits them into `activeDeals` (window not ended) vs
+ * `expiredDeals` (window ended). Only `activeDeals` may be read
+ * as live offers; `totalDeals` counts every recorded start event.
+ *
  * No probability, no seasonal forecast: the recorded history covers
  * roughly 30 days, so the response carries the coverage note from
  * buildDealHotspots on every render. A database failure returns an
@@ -40,8 +47,13 @@ export async function GET(request: NextRequest) {
         .select('product_id, price, recorded_at')
         .order('recorded_at', { ascending: true })
         .limit(5000),
-      getDeals(supabase, { active: true, limit: 200 }),
-      getDeals(supabase, { active: false, limit: 200 }),
+      // Historical record: expired deals' start events stay on the
+      // calendar, so both reads opt out of the getDeals expiry
+      // filter (includeExpired). Liveness is split downstream by
+      // buildDealHotspots via each deal's endAt — never by the
+      // active flag alone.
+      getDeals(supabase, { active: true, limit: 200, includeExpired: true }),
+      getDeals(supabase, { active: false, limit: 200, includeExpired: true }),
     ]);
 
     if (historyRes.error) {
@@ -52,6 +64,8 @@ export async function GET(request: NextRequest) {
         months: [],
         totalDrops: 0,
         totalDeals: 0,
+        activeDeals: 0,
+        expiredDeals: 0,
         historyDays: 0,
         coverageNote: 'Deal hotspot data is unavailable right now.',
         fetchedAt: new Date().toISOString(),
@@ -83,7 +97,7 @@ export async function GET(request: NextRequest) {
 
     const deals = [...activeDeals, ...inactiveDeals]
       .filter((d) => d.startAt)
-      .map((d) => ({ date: d.startAt as string, dealId: d.id }));
+      .map((d) => ({ date: d.startAt as string, dealId: d.id, endAt: d.endAt }));
 
     const historyStart = rows.length > 0 ? rows[0].recorded_at : null;
     const historyEnd = rows.length > 0 ? rows[rows.length - 1].recorded_at : null;
@@ -99,6 +113,8 @@ export async function GET(request: NextRequest) {
       months: [],
       totalDrops: 0,
       totalDeals: 0,
+      activeDeals: 0,
+      expiredDeals: 0,
       historyDays: 0,
       coverageNote: 'Deal hotspot data is unavailable right now.',
       fetchedAt: new Date().toISOString(),

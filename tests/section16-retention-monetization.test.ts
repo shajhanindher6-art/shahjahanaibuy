@@ -23,7 +23,7 @@
  * ai-search tests reuse the Section 15 fuzzy test's fake-client
  * shape (chainable builder simulating PostgREST ilike matching).
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
@@ -51,6 +51,17 @@ import {
   listSavedCalculations,
   validateSavedCalculationInput,
 } from '@/services/saved-calculations';
+// Phase 5.1 — WS3 pattern: the three route modules were dynamically
+// imported INSIDE their tests, so the first test of each describe
+// paid the whole route-module transform + evaluation cost inside
+// its 5 s vitest budget (the newsletter test timed out at 5227 ms
+// under load). Static imports move that cost into the collect
+// phase, which has no per-test timeout. The vi.mock() calls below
+// are hoisted above these imports, so the mocks apply exactly as
+// before. No assertion, no route behaviour, no timeout changed.
+import { POST as newsletterSendPOST } from '@/app/api/v1/admin/newsletter/send/route';
+import { PATCH as savedSearchesPATCH } from '@/app/api/v1/saved-searches/route';
+import { GET as productViewsGET } from '@/app/api/v1/product-views/route';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 
 function readRepo(relativePath: string): string {
@@ -300,19 +311,26 @@ describe('aiSearch discount-desc sort (Section 16, #30)', () => {
 
 describe('getLowestMerchantPrices compare-at plumbing (Section 16, #30)', () => {
   function makePricesClient(rows: MerchantRow[]) {
+    // Terminal step: resolves the seeded rows for any table.
+    // H-06 Task 1: getLowestMerchantPrices now queries the
+    // `currencies` table first (.select().limit()) and orders the
+    // merchant query twice (.order(product_id).order(price)) — the
+    // chain models both, so a missing step can no longer fail
+    // soft into an empty price map.
+    const terminal = {
+      then: (resolve: (v: unknown) => void) => resolve({ data: rows, error: null }),
+    };
     return {
       from: () => ({
         select: () => ({
           in: () => ({
             is: () => ({
               eq: () => ({
-                order: () => ({
-                  then: (resolve: (v: unknown) => void) =>
-                    resolve({ data: rows, error: null }),
-                }),
+                order: () => ({ order: () => terminal, then: terminal.then }),
               }),
             }),
           }),
+          limit: () => terminal,
         }),
       }),
     } as unknown as AnySupabaseClient;
@@ -323,33 +341,53 @@ describe('getLowestMerchantPrices compare-at plumbing (Section 16, #30)', () => 
     const prices = await getLowestMerchantPrices(client, ['p-macbook', 'p-sony', 'p-galaxy']);
     // Section 17, Stage C item 14: the result also carries the
     // cheapest row's verification — these fixture rows carry none,
-    // so unverified / manual-intake / null (not omitted).
+    // so unverified / undefined / null (not omitted). Phase 4 (G1):
+    // an unknown source is now reported as unknown (undefined),
+    // never fabricated as 'manual-intake'.
+    // H-06 Task 1: one entry per currency — these rows carry no
+    // currency_id, so each product has a single assumed-USD entry
+    // ('USD' is the documented assumption, not a recorded
+    // currency); the estimate is the price itself (identity, no FX
+    // rate consumed) and is marked approximate BECAUSE the
+    // currency is assumed.
     const unverified = {
       priceVerificationStatus: 'unverified',
-      priceSource: 'manual-intake',
+      priceSource: undefined,
       priceVerifiedAt: null,
     } as const;
-    expect(prices.get('p-macbook')).toEqual({
-      price: 999,
-      merchantCount: 2,
-      compareAtPrice: 1099,
-      discountPercent: 9.1,
+    const assumedUsdEntry = (
+      price: number,
+      merchantId: string,
+      merchantCount: number,
+      compareAtPrice: number | null,
+      discountPercent: number | null
+    ) => ({
+      currencyCode: 'USD',
+      currencyAssumed: true,
+      unknownCurrencyId: false,
+      price,
+      merchantId,
+      merchantCount,
+      compareAtPrice,
+      discountPercent,
       ...unverified,
+      estimatedUsd: price,
+      fxSource: null,
+      fxFetchedAt: null,
+      fxApproximate: true,
+    });
+    expect(prices.get('p-macbook')).toEqual({
+      cheapestByCurrency: [assumedUsdEntry(999, 'm-amazon', 2, 1099, 9.1)],
+      merchantCount: 2,
     });
     expect(prices.get('p-sony')).toEqual({
-      price: 349,
+      cheapestByCurrency: [assumedUsdEntry(349, 'm-amazon', 2, 399, 12.5)],
       merchantCount: 2,
-      compareAtPrice: 399,
-      discountPercent: 12.5,
-      ...unverified,
     });
     // Galaxy's compare-at equals its price → no saving, null discount.
     expect(prices.get('p-galaxy')).toEqual({
-      price: 799,
+      cheapestByCurrency: [assumedUsdEntry(799, 'm-amazon', 1, 799, null)],
       merchantCount: 1,
-      compareAtPrice: 799,
-      discountPercent: null,
-      ...unverified,
     });
   });
 
@@ -359,13 +397,26 @@ describe('getLowestMerchantPrices compare-at plumbing (Section 16, #30)', () => 
     ]);
     const prices = await getLowestMerchantPrices(client, ['p-macbook']);
     expect(prices.get('p-macbook')).toEqual({
-      price: 999,
+      cheapestByCurrency: [
+        {
+          currencyCode: 'USD',
+          currencyAssumed: true,
+          unknownCurrencyId: false,
+          price: 999,
+          merchantId: 'm-amazon',
+          merchantCount: 1,
+          compareAtPrice: null,
+          discountPercent: null,
+          priceVerificationStatus: 'unverified',
+          priceSource: undefined,
+          priceVerifiedAt: null,
+          estimatedUsd: 999,
+          fxSource: null,
+          fxFetchedAt: null,
+          fxApproximate: true,
+        },
+      ],
       merchantCount: 1,
-      compareAtPrice: null,
-      discountPercent: null,
-      priceVerificationStatus: 'unverified',
-      priceSource: 'manual-intake',
-      priceVerifiedAt: null,
     });
   });
 });
@@ -882,6 +933,22 @@ vi.mock('@/lib/supabase/server', () => ({
   },
 }));
 
+// Phase 5.1 — WS3 pattern: vitest does not cancel a timed-out
+// test's async work, so a leaked in-flight route call could write
+// into the next test's freshly-reset mock state (newsletterStub /
+// notifyFakeDb / viewsDb). Every route call below is tracked, and
+// this afterEach awaits all of them before the next test starts.
+// All route calls are awaited inside their tests; this is the
+// backstop for the residual leak case, not a change to any test.
+const pendingRouteCalls: Array<Promise<unknown>> = [];
+function trackRouteCall<T>(promise: Promise<T>): Promise<T> {
+  pendingRouteCalls.push(promise);
+  return promise;
+}
+afterEach(async () => {
+  await Promise.allSettled(pendingRouteCalls.splice(0));
+});
+
 function apiRequest(method: string, url: string, body?: unknown) {
   return new NextRequest(url, {
     method,
@@ -891,10 +958,17 @@ function apiRequest(method: string, url: string, body?: unknown) {
 }
 
 describe('POST /api/v1/admin/newsletter/send (Section 16, #31)', () => {
+  // Phase 5.1 — per-test isolation for the shared newsletter stub:
+  // each test still sets its own result explicitly below, but the
+  // default is restored first so no test can inherit a sibling's
+  // fail-closed stub.
+  beforeEach(() => {
+    newsletterStub.result = { ok: true, sent: 2, failed: 0, total: 2, skippedUnsubscribed: 0 };
+  });
+
   it('sends via the newsletter service and returns the honest counts', async () => {
     newsletterStub.result = { ok: true, sent: 2, failed: 0, total: 2, skippedUnsubscribed: 0 };
-    const { POST } = await import('@/app/api/v1/admin/newsletter/send/route');
-    const res = await POST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', { limit: 50 }));
+    const res = await trackRouteCall(newsletterSendPOST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', { limit: 50 })));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.data.sent).toBe(2);
@@ -910,8 +984,7 @@ describe('POST /api/v1/admin/newsletter/send (Section 16, #31)', () => {
       total: 0,
       skippedUnsubscribed: 0,
     };
-    const { POST } = await import('@/app/api/v1/admin/newsletter/send/route');
-    const res = await POST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', {}));
+    const res = await trackRouteCall(newsletterSendPOST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', {})));
     expect(res.status).toBe(503);
   });
 
@@ -924,8 +997,7 @@ describe('POST /api/v1/admin/newsletter/send (Section 16, #31)', () => {
       total: 0,
       skippedUnsubscribed: 0,
     };
-    const { POST } = await import('@/app/api/v1/admin/newsletter/send/route');
-    const res = await POST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', {}));
+    const res = await trackRouteCall(newsletterSendPOST(apiRequest('POST', 'http://localhost/api/v1/admin/newsletter/send', {})));
     expect(res.status).toBe(503);
   });
 });
@@ -948,24 +1020,22 @@ describe('PATCH /api/v1/saved-searches (Section 16, #32)', () => {
   });
 
   it('turns match notifications on for the caller\'s own search', async () => {
-    const { PATCH } = await import('@/app/api/v1/saved-searches/route');
-    const res = await PATCH(
+    const res = await trackRouteCall(savedSearchesPATCH(
       apiRequest('PATCH', 'http://localhost/api/v1/saved-searches?id=s-1', {
         notifyOnMatch: true,
       })
-    );
+    ));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.data.notifyOnMatch).toBe(true);
   });
 
   it('rejects a non-boolean notifyOnMatch', async () => {
-    const { PATCH } = await import('@/app/api/v1/saved-searches/route');
-    const res = await PATCH(
+    const res = await trackRouteCall(savedSearchesPATCH(
       apiRequest('PATCH', 'http://localhost/api/v1/saved-searches?id=s-1', {
         notifyOnMatch: 'yes',
       })
-    );
+    ));
     expect(res.status).toBe(400);
   });
 });
@@ -987,26 +1057,35 @@ describe('GET /api/v1/product-views (Section 16, #38)', () => {
     ];
   });
 
-  it('returns the signed-in history deduped, most-recent-first, with prices', async () => {
-    const { GET } = await import('@/app/api/v1/product-views/route');
-    const res = await GET(apiRequest('GET', 'http://localhost/api/v1/product-views'));
+  it('returns the signed-in history deduped, most-recent-first, with per-currency prices', async () => {
+    const res = await trackRouteCall(productViewsGET(apiRequest('GET', 'http://localhost/api/v1/product-views')));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.data).toHaveLength(2);
+    // H-06 Task 2 (corrected assertion): the legacy `price` field
+    // is the recorded-USD entry ONLY — these fixture rows carry no
+    // currency_id, so there is no recorded USD price (null, not a
+    // guessed 999). The real price rides in cheapestByCurrency as
+    // assumed USD, original value intact.
     expect(json.data[0]).toMatchObject({
       id: 'p-macbook',
       slug: 'macbook-air-13',
       name: 'MacBook Air 13',
-      price: 999,
+      price: null,
       viewedAt: '2026-11-06T09:00:00.000Z',
     });
-    expect(json.data[1]).toMatchObject({ id: 'p-sony', price: 349 });
+    expect(json.data[0].cheapestByCurrency).toMatchObject([
+      { price: 999, currencyCode: 'USD', currencyAssumed: true },
+    ]);
+    expect(json.data[1]).toMatchObject({ id: 'p-sony', price: null });
+    expect(json.data[1].cheapestByCurrency).toMatchObject([
+      { price: 349, currencyCode: 'USD', currencyAssumed: true },
+    ]);
   });
 
   it('returns an empty list when the user has no views', async () => {
     viewsDb.viewRows = [];
-    const { GET } = await import('@/app/api/v1/product-views/route');
-    const res = await GET(apiRequest('GET', 'http://localhost/api/v1/product-views'));
+    const res = await trackRouteCall(productViewsGET(apiRequest('GET', 'http://localhost/api/v1/product-views')));
     expect(res.status).toBe(200);
     expect((await res.json()).data).toEqual([]);
   });
@@ -1018,7 +1097,7 @@ describe('GET /api/v1/product-views (Section 16, #38)', () => {
 
 describe('Section 16, #30–#38 file wiring', () => {
   it('#30: the stale "no compare-at price" comment is gone from the search page', () => {
-    const page = readRepo('app/search/page.tsx');
+    const page = readRepo('components/search/search-page-client.tsx');
     expect(page).not.toContain('neither list carries an original');
     expect(page).toContain('discount-desc');
     expect(page).toContain('Biggest Discount');
@@ -1052,7 +1131,9 @@ describe('Section 16, #30–#38 file wiring', () => {
     const route = readRepo('app/api/v1/admin/affiliate-clicks/route.ts');
     expect(route).toContain('getAffiliateClickAnalytics');
     expect(route).toContain('requireAdmin');
-    const admin = readRepo('app/admin/page.tsx');
+    // B7: the admin dashboard UI moved to page-client.tsx behind
+    // a server wrapper (page.tsx) that calls requireAdminPage().
+    const admin = readRepo('app/admin/page-client.tsx');
     expect(admin).toContain('AffiliateClicksSection');
     expect(admin).toContain('byRetailer');
     // Clicks only — no earnings/revenue is ever invented here.

@@ -228,8 +228,20 @@ export function getProviderRegistry(): ProviderRegistry {
   // logs), never discovered mid-refresh. Never throws — no
   // provider is critical.
   logProviderConfigIssues();
-  if (process.env.NODE_ENV !== 'production') {
+  // Phase 4 (Audit 3) — MockProvider is now EXPLICIT OPT-IN, not
+  // merely "any non-production env". The old rule (`NODE_ENV !==
+  // 'production'`) registered it in every dev/preview/test env, so
+  // any non-production environment with a refresh trigger could
+  // ingest its five fake products (GS1-valid GTINs, Unsplash
+  // images) — the 2026-11-05 incident was exactly that. Now it
+  // registers only when MOCK_PROVIDER_ENABLED === 'true' AND the
+  // env is not production, and the registration is logged by name
+  // so a surprise mock in any environment is visible in the logs.
+  // No production env var change is needed: the flag defaults to
+  // off, and Vercel production never sets it.
+  if (process.env.NODE_ENV !== 'production' && process.env.MOCK_PROVIDER_ENABLED === 'true') {
     registrySingleton.register(new MockProvider());
+    logger.warn('MockProvider registered (MOCK_PROVIDER_ENABLED=true) — test data only, never in production');
   }
   // KILL-SWITCH (Final 100%, F-P1-59): ApifyProvider is registered
   // here so the registry knows about it, but it is HARD-DEAD —

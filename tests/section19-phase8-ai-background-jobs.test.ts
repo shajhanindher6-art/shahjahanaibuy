@@ -24,7 +24,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   caption: vi.fn(),
@@ -92,6 +92,20 @@ import {
   enqueueAiVisualAnalysis,
   aiVisualAnalysisIdempotencyKey,
 } from '@/services/ai-background-jobs';
+
+// B1 (Repair Agent B): the mocked Supabase client is built with the
+// service-role key — ingestion/processors fail loud without one, so
+// these tests set a placeholder key. The key is never used against a
+// real database (createClient is mocked in each file).
+// Serial-run isolation (auth audit B1): this placeholder must not
+// leak to later files in the single-fork run — restore the previous
+// value (usually unset) when this file finishes.
+const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= 'test-service-role-key';
+afterAll(() => {
+  if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+});
 
 beforeEach(() => {
   mocks.caption.mockReset();

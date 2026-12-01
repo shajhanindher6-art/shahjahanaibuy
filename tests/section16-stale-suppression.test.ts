@@ -47,6 +47,10 @@ function seo(overrides: Partial<ProductSeoData> = {}): ProductSeoData {
     gtin: null,
     confidenceScore: 95,
     lowestPrice: 999,
+    // H-06 Task 2 — recorded currency (see tests/product-seo.test.ts):
+    // the Offer renders only for a single RECORDED currency.
+    priceCurrency: 'USD',
+    priceCurrencyAssumed: false,
     priceValidUntil: null,
     inStock: true,
     averageRating: 0,
@@ -104,6 +108,21 @@ describe('buildProductJsonLd — fresh price keeps the offers block', () => {
     );
     const offers = product.offers as Record<string, unknown>;
     expect(offers.priceValidUntil).toBe('2026-11-20');
+  });
+
+  it('a price with no recorded currency emits no offers even while fresh (H-06)', () => {
+    // No recorded currency — or an assumed one — suppresses the
+    // Offer entirely: no guessed 'USD' fallback, even fresh.
+    const noCurrency = productNode(
+      seo({ dataFreshness: FRESH, priceCurrency: undefined, priceCurrencyAssumed: undefined })
+    );
+    expect('offers' in noCurrency).toBe(false);
+    expect(noCurrency.offers).toBeUndefined();
+    const assumed = productNode(
+      seo({ dataFreshness: FRESH, priceCurrencyAssumed: true })
+    );
+    expect('offers' in assumed).toBe(false);
+    expect(assumed.offers).toBeUndefined();
   });
 });
 

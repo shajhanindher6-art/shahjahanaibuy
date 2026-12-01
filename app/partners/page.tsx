@@ -20,7 +20,7 @@ import { LocalizedHeading } from '@/components/i18n/localized-heading';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Partners — SmartBuy AI',
+  title: 'Partners',
   description:
     'SmartBuy AI has no partnership program today and no partners to list. How to enquire about a store listing or a business partnership, and what SmartBuy will not offer.',
   alternates: {

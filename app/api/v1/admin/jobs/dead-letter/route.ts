@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
   try {
     const service = createSupabaseServiceClient();
     const persisted: ListDeadLetterFailuresResult = service
-      ? await listDeadLetterFailures(service, limit)
+      ? await listDeadLetterFailures(service, limit, { adminUserId: auth.userId })
       : { failures: [], tableMissing: true };
 
     // Newest first in both halves.

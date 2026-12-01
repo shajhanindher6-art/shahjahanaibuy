@@ -39,7 +39,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Energy Cost Calculator — SmartBuy AI',
+  title: 'AI Energy Cost Calculator',
   description:
     'What does a device cost to run per year — and over 5 years? Enter watts, hours per day and your electricity tariff. No default tariff, no looked-up wattage.',
   alternates: {

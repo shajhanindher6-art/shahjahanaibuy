@@ -4,6 +4,7 @@ import { AuthProvider } from '@/features/auth/auth-provider';
 import { ThemeProvider } from './theme-provider';
 import { RegionProvider } from '@/components/region/region-provider';
 import { NonceProvider } from '@/components/csp-nonce-context';
+import type { DictKey } from '@/lib/i18n';
 import type { Language } from '@/lib/region';
 
 /**
@@ -21,6 +22,15 @@ export interface ProvidersProps {
   children: React.ReactNode;
   initialCountryCode?: string | null;
   initialLanguage?: Language | null;
+  /**
+   * Server-loaded dictionary for initialLanguage (Phase 5.5 Task C,
+   * i18n Option A): the root layout awaits loadServerLocale() and
+   * passes the dictionary down, so the client's first render uses
+   * the same strings as the server's — no flicker, no hydration
+   * mismatch. Seeded into the lib/i18n registry by RegionProvider
+   * before any child renders.
+   */
+  initialDictionary?: Record<DictKey, string> | null;
   initialSource?: 'saved' | 'detected';
   /**
    * Per-request CSP nonce from the root layout (middleware sets the
@@ -36,6 +46,7 @@ export function Providers({
   children,
   initialCountryCode,
   initialLanguage,
+  initialDictionary,
   initialSource,
   nonce,
 }: ProvidersProps) {
@@ -45,6 +56,7 @@ export function Providers({
         <RegionProvider
           initialCountryCode={initialCountryCode}
           initialLanguage={initialLanguage}
+          initialDictionary={initialDictionary}
           initialSource={initialSource}
         >
           <NonceProvider nonce={nonce ?? null}>{children}</NonceProvider>

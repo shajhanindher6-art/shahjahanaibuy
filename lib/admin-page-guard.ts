@@ -11,9 +11,11 @@
  *
  * Behaviour matches the layouts: no session → /sign-in; signed in
  * but not admin (or admin-named without '*' / 'admin:access'
- * permissions — F-P1-61) → /dashboard; missing service client →
- * /dashboard (never through). Returns the authenticated admin's
- * user id for callers that need it.
+ * permissions — F-P1-61) → /dashboard?reason=forbidden (the
+ * reason flag names the denial instead of a silent redirect);
+ * missing service client → /dashboard?reason=forbidden (never
+ * through). Returns the authenticated admin's user id for callers
+ * that need it.
  *
  * Client components (app/admin/page.tsx, the intake pages) cannot
  * call this — they render under the layout guard and check the
@@ -38,7 +40,7 @@ export async function requireAdminPage(): Promise<string> {
     role.roleName !== 'admin' ||
     !(role.permissions.includes('*') || role.permissions.includes('admin:access'))
   ) {
-    redirect('/dashboard');
+    redirect('/dashboard?reason=forbidden');
   }
   return user.id;
 }

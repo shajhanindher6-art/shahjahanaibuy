@@ -25,7 +25,12 @@
  *   Returns null on any DB error / missing profile → fail closed.
  * - `requirePermission(request, permission)` — API guard:
  *   requireAdmin first, then the permission check. Admins pass
- *   every permission; a merchant passes `manage:products` only.
+ *   every permission. (A merchant does NOT pass `manage:products`
+ *   here: requireAdmin runs first and rejects any non-admin, so
+ *   the permission check only ever passes for admins — the
+ *   merchant's seeded permission is unreachable through this
+ *   guard. Corrected Overnight B3, M-8; the guard itself is
+ *   unchanged.)
  *
  * WHAT IT IS NOT (owner-gated, documented, not built here):
  * - Admin user-management UI: there is no UI to list users and
@@ -155,8 +160,11 @@ export async function fetchRolePermissions(
  * on failure. Fail closed at every step: no session, no service
  * client, no profile, or a role without the permission all return
  * an error response — never the user ID. Admins pass every
- * permission; the merchant role passes `manage:products` only
- * (its seeded permission).
+ * permission. NOTE (Overnight B3, M-8): a merchant does NOT pass
+ * `manage:products` here — `requireAdmin` above rejects any
+ * non-admin first, so the permission check only ever passes for
+ * admins; the merchant's seeded permission is unreachable
+ * through this guard.
  *
  * Use in place of `requireAdmin` on mutating admin routes whose
  * operation maps to a permission. Read-only admin routes keep

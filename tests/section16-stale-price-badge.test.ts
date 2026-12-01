@@ -131,8 +131,8 @@ describe('StalePriceBadge — wired into the product card with the same props', 
 
   it('the other list surfaces mount the same badge on the same prop', () => {
     for (const file of [
-      'app/search/page.tsx',
-      'app/deals/page.tsx',
+      'components/search/search-page-client.tsx',
+      'components/deals/deals-page-client.tsx',
       'app/compare/page.tsx',
       'app/page.tsx',
     ]) {

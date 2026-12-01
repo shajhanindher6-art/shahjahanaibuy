@@ -22,7 +22,7 @@ import {
   serviceUnavailable,
   validationError,
 } from '@/lib/api/responses';
-import { logApiRequest, rateLimitResponse, requireAuth } from '@/lib/api/middleware';
+import { logApiRequest, rateLimitResponse, requireVerifiedEmail } from '@/lib/api/middleware';
 import {
   USER_DATA_TABLES,
   isValidDeleteConfirmation,
@@ -34,7 +34,7 @@ export const dynamic = 'force-dynamic';
 export async function DELETE(request: NextRequest) {
   logApiRequest(request, { endpoint: 'account.delete' });
 
-  const auth = await requireAuth(request);
+  const auth = await requireVerifiedEmail(request);
   if ('error' in auth) return auth.error;
 
   // One deletion per hour per user — a destructive action must

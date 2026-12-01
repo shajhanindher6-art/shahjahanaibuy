@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   ArrowLeft, Star, TrendingDown, TrendingUp, Minus,
   Check, X, GitCompare, Sparkles, BarChart3,
@@ -396,6 +397,7 @@ const ReviewForm = dynamic(
 );
 import type { ReviewAISummary } from '@/types/ai';
 import { cn } from '@/lib/utils';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { Price } from '@/components/region/price';
 import { useRegion } from '@/components/region/region-provider';
 import { localizeAmazonUrl } from '@/lib/region';
@@ -404,6 +406,7 @@ import { trackAffiliateClick } from '@/lib/affiliate-beacon';
 import { getRegionByCountry } from '@/lib/region';
 import { tFor } from '@/lib/i18n';
 import type { ProductInitialData } from '@/lib/product-seo';
+import { slugify } from '@/lib/brand-category-seo';
 // Section 10 Chunk 3: header/footer — dynamic so their chunks split
 // out of the First Load bundle. SiteHeader is first-paint, so it
 // keeps SSR (no ssr:false); SiteFooter sits at the very bottom of
@@ -431,7 +434,7 @@ import { useAuth } from '@/features/auth/auth-provider';
 // Q&A, carbon label, translations, payment handoff, merchant trust,
 // agent memory — components/libs already exist, mounted here.
 import { dealScoreForDisplay } from '@/lib/deal-score';
-import { resolveCarbonLabel } from '@/lib/sustainability';
+import { resolveCarbonLabel } from '@/lib/carbon-label-pure';
 // Wave-2 components load on demand (same P0 pattern as the tab
 // components above): the forecast card lives in the Prediction tab,
 // the Q&A section sits below the tabs, and the carbon label is in
@@ -483,7 +486,7 @@ import type { WarrantyPlan } from '@/lib/warranty-plans';
 import {
   translationSourceLabel,
   type ProductTranslation,
-} from '@/lib/product-translations';
+} from '@/lib/product-translations-client';
 import { estimateLandedCostForCheckout } from '@/lib/local-payments';
 // Section 10 Chunk 3: per-merchant trust card — dynamic with
 // ssr:false (it renders in the below-hero Where-to-Buy rows, gated
@@ -536,6 +539,7 @@ import {
 import { VerifiedBuyerBadge } from '@/components/products/verified-buyer-badge';
 import { getDealUrgency } from '@/services/deal-urgency';
 import { DealUrgencyBadge } from '@/components/products/deal-urgency-badge';
+import { stockStateForAvailability, isKnownBuyable } from '@/lib/stock-display';
 // Seeded product_attributes rows (EAV specs) — rendered in the Specs
 // tab via the pure helpers in lib/product-attributes.ts.
 import type { ProductAttribute, ProductVariant } from '@/types/catalog';
@@ -699,6 +703,12 @@ interface MerchantListing {
 export default function ProductDetailClient({
   slug,
   initialProduct,
+  // Cycle 5 (M-84): server-rendered affiliate flag — the server
+  // page computes isGeoAffiliateEnabled() from env, so the
+  // disclosure note is in the SSR HTML instead of appearing only
+  // after the client merchants fetch. The client fetch below still
+  // runs and refreshes the same flag (same source of truth).
+  initialAffiliateEnabled,
 }: {
   slug: string;
   /** Product row the server page already fetched for metadata — the
@@ -706,6 +716,8 @@ export default function ProductDetailClient({
       behind a full-page spinner. Null only when the server could not
       fetch it (then the client fetch below is the only source). */
   initialProduct: ProductInitialData | null;
+  /** Server-computed affiliate flag (M-84); false when unset. */
+  initialAffiliateEnabled?: boolean;
 }) {
   const router = useRouter();
   const { region, language, detectedCountryCode, source: regionSource } = useRegion();
@@ -751,7 +763,11 @@ export default function ProductDetailClient({
   // Phase 3 Prep: true only when the merchants endpoint reports an
   // affiliate path configured (server env). Drives the disclosure
   // note only — no tag values ever reach the client as config.
-  const [affiliateEnabled, setAffiliateEnabled] = useState(false);
+  // M-84: seeded from the server prop so SSR HTML carries the
+  // note; the merchants fetch below refreshes the same flag.
+  const [affiliateEnabled, setAffiliateEnabled] = useState(
+    initialAffiliateEnabled ?? false
+  );
   const [merchantsLoaded, setMerchantsLoaded] = useState(false);
   // Distinct from an empty list: true only when the merchants fetch itself
   // failed, so the stores section can say its priced-merchant filter could
@@ -1487,8 +1503,30 @@ export default function ProductDetailClient({
           <div className="space-y-4">
             <div>
               <div className="flex items-center gap-2">
-                {product.brand && <Badge variant="secondary">{product.brand}</Badge>}
-                {product.category && <Badge variant="outline">{product.category}</Badge>}
+                {/* SEO Batch 2 (H-03): the brand/category badges are
+                    real links now. The target exists by construction:
+                    /brands/[slug] and /categories/[slug] resolve a
+                    slug derived from a product row
+                    (lib/brand-category-seo.ts resolveTaxonomyPage),
+                    and this product itself carries that brand /
+                    category — so the link can never 404 for a
+                    product that renders here. */}
+                {product.brand && (
+                  <Link
+                    href={`/brands/${slugify(product.brand)}`}
+                    aria-label={`More ${product.brand} products`}
+                  >
+                    <Badge variant="secondary">{product.brand}</Badge>
+                  </Link>
+                )}
+                {product.category && (
+                  <Link
+                    href={`/categories/${slugify(product.category)}`}
+                    aria-label={`More products in ${product.category}`}
+                  >
+                    <Badge variant="outline">{product.category}</Badge>
+                  </Link>
+                )}
               </div>
               <h1 className="mt-2 text-2xl font-bold sm:text-3xl">{product.name}</h1>
               {product.description && (
@@ -1626,9 +1664,13 @@ export default function ProductDetailClient({
                 currentPrice={prediction.currentPrice}
                 lowestPrice={prediction.lowestPrice}
                 dataFreshness={lastCheckedAt}
-                inStock={merchants.some(
-                  (m) => m.inStock || m.availability === 'in_stock'
-                )}
+                // Cycle 3 (M-61): the "in stock" condition must be
+                // a KNOWN buyable listing (availability 'in_stock'
+                // or 'limited') — the old `inStock || availability`
+                // check counted intake rows whose stock was never
+                // observed (in_stock: true, availability:
+                // 'unknown') as in stock.
+                inStock={merchants.some((m) => isKnownBuyable(m.availability))}
               />
             )}
 
@@ -1852,7 +1894,15 @@ export default function ProductDetailClient({
                     </thead>
                     <tbody>
                       {merchants.map((listing) => {
-                        const tableInStock = listing.inStock || listing.availability === 'in_stock';
+                        // Cycle 3 (M-61): stock is read from the
+                        // `availability` text column, the source of
+                        // truth — the old `inStock || availability`
+                        // check rendered "In stock" for intake rows
+                        // whose stock was never observed
+                        // (in_stock: true, availability:
+                        // 'unknown'). The quantity suffix shows
+                        // only for a known in-stock listing.
+                        const tableStock = stockStateForAvailability(listing.availability);
                         const tableSaving = discountPercent(listing.price, listing.compareAtPrice);
                         return (
                           <tr key={listing.id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
@@ -1881,9 +1931,10 @@ export default function ProductDetailClient({
                               )}
                             </td>
                             <td className="px-3 py-2">
-                              {tableInStock
-                                ? `In stock${listing.stockQuantity !== null ? ` (${listing.stockQuantity})` : ''}`
-                                : 'Out of stock'}
+                              {tableStock.label}
+                              {tableStock.state === 'in_stock' &&
+                                listing.stockQuantity !== null &&
+                                ` (${listing.stockQuantity})`}
                             </td>
                             <td className="px-3 py-2 text-muted-foreground">
                               {formatMerchantSyncedAt(listing.lastSyncedAt)}
@@ -1895,7 +1946,13 @@ export default function ProductDetailClient({
                   </table>
                 </div>
                 {merchants.map((listing) => {
-                  const inStock = listing.inStock || listing.availability === 'in_stock';
+                  // Cycle 3 (M-61): stock is read from the
+                  // `availability` text column, the source of
+                  // truth — see the table above. Urgency only
+                  // fires for a known-buyable listing; an
+                  // unobserved listing shows no urgency badge.
+                  const listingStock = stockStateForAvailability(listing.availability);
+                  const inStock = isKnownBuyable(listing.availability);
                   const coupon = couponsByMerchant[listing.merchantId];
                   // Merchant-basis saving (compare_at_price vs price),
                   // computed by the shared helper — additive badge only.
@@ -1925,8 +1982,12 @@ export default function ProductDetailClient({
                       <div>
                         <p className="font-medium">{listing.merchantName ?? 'Retailer'}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                          <Badge variant={inStock ? 'default' : 'secondary'}>
-                            {inStock ? tFor(language, 'inStock') : tFor(language, 'outOfStock')}
+                          <Badge variant={listingStock.state === 'in_stock' ? 'default' : 'secondary'}>
+                            {listingStock.label === 'In stock'
+                              ? tFor(language, 'inStock')
+                              : listingStock.label === 'Out of stock'
+                                ? tFor(language, 'outOfStock')
+                                : listingStock.label}
                           </Badge>
                           <DealUrgencyBadge urgency={urgency} />
                           {listing.shippingDays !== null && listing.shippingDays !== undefined && (
@@ -1993,7 +2054,7 @@ export default function ProductDetailClient({
                             <a
                               href={buyHref}
                               target="_blank"
-                              rel="noopener noreferrer"
+                              rel="nofollow sponsored noopener noreferrer"
                               onClick={() =>
                                 // Step B: shared beacon helper (same
                                 // endpoint + payload as before; no
@@ -2109,7 +2170,6 @@ export default function ProductDetailClient({
             <BudgetAlternative
               productSlug={slug}
               budgetUsd={budgetUsd}
-              sourcePriceUsd={heroPrice ?? null}
             />
           </div>
         )}
@@ -2602,9 +2662,12 @@ export default function ProductDetailClient({
                         </div>
                         {review.title && <h4 className="mt-1 font-medium">{review.title}</h4>}
                         {review.content && <p className="mt-1 text-sm text-muted-foreground">{review.content}</p>}
-                        {(reviewPhotos[review.id] ?? []).length > 0 && (
+                        {/* Phase 4 (Audit 3): render gate — user-uploaded review photos live on arbitrary hosts; only renderable URLs load. */}
+                        {(reviewPhotos[review.id] ?? []).filter((url) => isRenderableImageUrl(url)).length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-2">
-                            {reviewPhotos[review.id].map((url, i) => (
+                            {reviewPhotos[review.id]
+                              .filter((url) => isRenderableImageUrl(url))
+                              .map((url, i) => (
                               // eslint-disable-next-line @next/next/no-img-element -- user-uploaded review photo on an arbitrary host; next/image remotePatterns allows only Unsplash + Pexels
                               <img
                                 key={`${review.id}-photo-${i}`}

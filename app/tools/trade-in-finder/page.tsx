@@ -208,7 +208,7 @@ export default function TradeInPage() {
                           ) : null}
                           {p.notes ? <p className="mt-1 text-muted-foreground">{p.notes}</p> : null}
                           {p.url ? (
-                            <a href={p.url} target="_blank" rel="noopener noreferrer" className="underline">
+                            <a href={p.url} target="_blank" rel="nofollow sponsored noopener noreferrer" className="underline">
                               Visit program →
                             </a>
                           ) : null}

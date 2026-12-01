@@ -41,6 +41,13 @@ export interface HealthStatus {
 export async function checkHealth(
   supabase: AnySupabaseClient
 ): Promise<HealthStatus> {
+  // Cycle 4 (M-06) — this is the DEEP check, admin-only: it calls
+  // supabase.auth.getUser(), which with no session returns
+  // user:null without throwing, so an anonymous caller always
+  // reads auth as down. It must never be served to anonymous
+  // callers (UptimeRobot included) — see checkShallowHealth
+  // below and GET /api/v1/admin/health. The public endpoint
+  // GET /api/v1/health serves the shallow probe only.
   const timestamp = new Date().toISOString();
   const checks: HealthStatus['checks'] = {
     database: { status: 'down' },
@@ -128,5 +135,50 @@ export async function checkHealth(
     timestamp,
     checks,
     ...(ai ? { ai } : {}),
+  };
+}
+
+/**
+ * Cycle 4 (M-06) — the SHALLOW liveness probe for the public
+ * GET /api/v1/health endpoint. DB ping ONLY: no auth-user check
+ * (an anonymous getUser() always reads down — that is what made
+ * the old endpoint return 503 to UptimeRobot while the app was
+ * serving fine), no Stripe, no AI registry. The app is "up"
+ * when it serves; the database state travels in the body so a
+ * DB outage is visible without failing the liveness probe.
+ * Never throws for a DB failure — a failed ping is `down` in
+ * the payload, not an exception.
+ */
+export interface ShallowHealthStatus {
+  status: 'healthy' | 'degraded';
+  service: string;
+  version: string;
+  timestamp: string;
+  checks: {
+    database: { status: 'up' | 'down'; latencyMs?: number };
+  };
+}
+
+export async function checkShallowHealth(
+  supabase: AnySupabaseClient
+): Promise<ShallowHealthStatus> {
+  const timestamp = new Date().toISOString();
+  let database: ShallowHealthStatus['checks']['database'] = { status: 'down' };
+  try {
+    const dbStart = Date.now();
+    const { error: dbError } = await supabase.from('products').select('id').limit(1);
+    const dbLatency = Date.now() - dbStart;
+    database = dbError
+      ? { status: 'down' }
+      : { status: 'up', latencyMs: dbLatency };
+  } catch {
+    database = { status: 'down' };
+  }
+  return {
+    status: database.status === 'up' ? 'healthy' : 'degraded',
+    service: 'SmartBuy AI API',
+    version: 'v1',
+    timestamp,
+    checks: { database },
   };
 }

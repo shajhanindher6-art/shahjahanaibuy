@@ -39,6 +39,7 @@ import {
   normalizeImageUrl,
   processImagesDetailed,
   clearImageValidationCacheForTests,
+  uploadImageToStorage,
 } from '@/services/pipeline/image-processing';
 import {
   parseIntakeCsv,
@@ -238,15 +239,74 @@ describe('checkImageAccessible (F-P2-29)', () => {
         status: 200,
         headers: { 'content-type': 'image/jpeg' },
       })) as unknown as typeof fetch;
-    expect((await checkImageAccessible('https://images.example.com/x.jpg', okFetch)).reachable).toBe(true);
+    // Phase 4 (security, M7): the SSRF guard is stubbed here —
+    // the real guard does a live DNS lookup and the sandbox
+    // resolver answers every hostname with the egress proxy's
+    // CGNAT address, so it fails closed on hostnames in this
+    // environment. The real guard is exercised below with IP
+    // literals, which need no DNS.
+    const allowPublic = async () => true;
+    expect(
+      (await checkImageAccessible('https://images.example.com/x.jpg', okFetch, allowPublic))
+        .reachable
+    ).toBe(true);
     const htmlFetch = (async () =>
       new Response(null, {
         status: 200,
         headers: { 'content-type': 'text/html' },
       })) as unknown as typeof fetch;
-    const bad = await checkImageAccessible('https://images.example.com/x.jpg', htmlFetch);
+    const bad = await checkImageAccessible(
+      'https://images.example.com/x.jpg',
+      htmlFetch,
+      allowPublic
+    );
     expect(bad.reachable).toBe(false);
     expect(bad.reason).toContain('not an image');
+  });
+
+  it('refuses a metadata IP without issuing any fetch — SSRF guard (M7)', async () => {
+    const spyFetch = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+    // Real guard (no stub): an IP literal needs no DNS.
+    const result = await checkImageAccessible(
+      'http://169.254.169.254/latest/meta-data/',
+      spyFetch
+    );
+    expect(result.reachable).toBe(false);
+    expect(result.reason).toContain('public-image check');
+    expect(spyFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses private / loopback IPs without issuing any fetch (M7)', async () => {
+    const spyFetch = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+    for (const url of [
+      'http://192.168.1.1/x.jpg',
+      'http://127.0.0.1/x.jpg',
+      'http://10.0.0.5/x.jpg',
+    ]) {
+      const result = await checkImageAccessible(url, spyFetch);
+      expect(result.reachable).toBe(false);
+    }
+    expect(spyFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('uploadImageToStorage SSRF guard (M7)', () => {
+  it('refuses a metadata IP without fetching or uploading', async () => {
+    vi.stubEnv('IMAGE_STORAGE_BUCKET', 'test-bucket');
+    try {
+      const spyFetch = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+      const uploader = { upload: vi.fn(async () => ({ path: 'x.jpg', error: null })) };
+      const result = await uploadImageToStorage(
+        'http://169.254.169.254/latest/meta-data/',
+        uploader,
+        spyFetch
+      );
+      expect(result).toMatchObject({ ok: false, reason: 'unsafe-url' });
+      expect(spyFetch).not.toHaveBeenCalled();
+      expect(uploader.upload).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -344,6 +404,19 @@ interface FakeDb {
   failInsertWith42703?: boolean;
 }
 
+/**
+ * Task 12 (F6/H-6): the admin-role assert re-reads the caller's
+ * profile (`.from('profiles').select(...).eq('id', adminUserId)
+ * .single()`) before any gated admin service touches its tables —
+ * the fake returns an admin profile for the 'profiles' table so
+ * gated calls succeed; every other table keeps its existing
+ * behaviour.
+ */
+const ADMIN_PROFILE_ROW = {
+  role_id: 'role-admin',
+  roles: { name: 'admin', permissions: ['*'] },
+};
+
 function fakeSupabase(db: FakeDb): unknown {
   const makeQuery = (table: string) => {
     let inserted: Record<string, unknown>[] | null = null;
@@ -367,7 +440,14 @@ function fakeSupabase(db: FakeDb): unknown {
       delete: () => query,
       in: () => query,
       is: () => query,
-      single: () => Promise.resolve({ data: inserted?.[0] ?? null, error: null }),
+      single: () =>
+        Promise.resolve({
+          data:
+            table === 'profiles'
+              ? ADMIN_PROFILE_ROW
+              : (inserted?.[0] ?? null),
+          error: null,
+        }),
       maybeSingle: () => Promise.resolve({ data: null, error: null }),
       then: (resolve: (v: unknown) => void) => {
         const rows = db.tables[table] ?? [];
@@ -453,16 +533,21 @@ describe('admin image validation + review queues (F-P2-27, F-P2-29, F-P1-09, F-P
       },
     };
     const client = fakeSupabase(db) as never;
-    const shapeOnly = await listProductImageStatus(client, 50);
+    const shapeOnly = await listProductImageStatus(client, 50, {}, { adminUserId: 'admin-1' });
     expect(shapeOnly.rows[0].status).toBe('ok');
     expect(shapeOnly.rows[0].reachable).toBeNull();
     expect(shapeOnly.reachabilityChecked).toBe(false);
     const failingFetch = (async () =>
       new Response(null, { status: 404 })) as unknown as typeof fetch;
-    const checked = await listProductImageStatus(client, 50, {
-      checkReachability: true,
-      fetchFn: failingFetch,
-    });
+    const checked = await listProductImageStatus(
+      client,
+      50,
+      {
+        checkReachability: true,
+        fetchFn: failingFetch,
+      },
+      { adminUserId: 'admin-1' }
+    );
     expect(checked.rows[0].status).toBe('broken-image');
     expect(checked.rows[0].reachable).toBe(false);
     expect(checked.reachabilityChecked).toBe(true);
@@ -478,11 +563,11 @@ describe('admin image validation + review queues (F-P2-27, F-P2-29, F-P1-09, F-P
       },
     };
     const client = fakeSupabase(db) as never;
-    const completeness = await listSpecCompleteness(client, 50);
+    const completeness = await listSpecCompleteness(client, 50, { adminUserId: 'admin-1' });
     const laptop = completeness.rows.find((r) => r.productId === 'p1');
     expect(laptop?.missingKeys).toContain('storage');
     expect(laptop?.complete).toBe(false);
-    const templates = await listCategoriesMissingSpecTemplates(client);
+    const templates = await listCategoriesMissingSpecTemplates(client, { adminUserId: 'admin-1' });
     expect(templates.categories).toEqual(['Toasters']);
   });
 });

@@ -2,18 +2,18 @@
  * Brand / category × store search links (Section 15 A1/A2).
  *
  * Pure link builder: every store in the directory (80 local stores
- * + 4 global fallback stores = 84) crossed with one search term —
+ * + 5 global fallback stores = 85) crossed with one search term —
  * a brand name on /brands/[slug], a category name on
  * /categories/[slug]. Each link goes to the retailer's OWN search
  * results via the EXISTING verified templates in lib/stores.ts
  * (buildStoreSearchUrl) — no URL pattern is invented here, no
  * product or price is claimed, and no affiliate partnership is
- * implied. The per-page counts are exact: 10 brands × 84 stores =
- * 840 link instances, 6 categories × 84 = 504.
+ * implied. The per-page counts are exact: 10 brands × 85 stores =
+ * 850 link instances, 6 categories × 85 = 510.
  *
  * Two entries can share a name and URL (eBay US in LOCAL_STORES
  * and eBay Global in GLOBAL_STORES are the same ebay.com search);
- * both are kept so the count stays honest at 84, and the country
+ * both are kept so the count stays honest at 85, and the country
  * label the component renders tells them apart.
  */
 
@@ -31,7 +31,7 @@ export interface StoreSearchLink {
   searchUrl: string;
 }
 
-/** Every store the directory knows: 80 local + 4 global = 84. */
+/** Every store the directory knows: 80 local + 5 global = 84. */
 export const ALL_SEARCH_STORES: LocalStore[] = [
   ...LOCAL_STORES,
   ...GLOBAL_STORES,

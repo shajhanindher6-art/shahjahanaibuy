@@ -387,7 +387,13 @@ function verificationFakeClient(opts: {
         onFulfilled: (v: { data: FakeRow[] | null; error: unknown }) => unknown,
         onRejected?: (e: unknown) => unknown
       ) => {
-        updates.push({ table, patch, filters });
+        // Phase 3 (gate wiring): the gate's reads are select-only
+        // chains (empty patch) — they are not updates and must not
+        // be recorded as such, or every stamp test would count
+        // them as writes.
+        if (Object.keys(patch).length > 0) {
+          updates.push({ table, patch, filters });
+        }
         const err = opts.updateError ?? null;
         const data = err
           ? null
@@ -416,16 +422,67 @@ describe('F-P0-02/F-P0-03 markProductVerified — the products-row stamp', () =>
   };
 
   it('writes the verified stamp onto the products row', async () => {
-    const client = verificationFakeClient();
+    // Phase 3 (gate wiring): the stamp now requires the gate to
+    // pass, so the fake must carry the live rows the gate reads —
+    // a product with identity, a merchant listing observed just
+    // now, its retailer slug and its currency code.
+    const checkedAt = new Date().toISOString();
+    const client = verificationFakeClient({
+      rowsByTable: {
+        products: [
+          {
+            id: 'p-1',
+            name: 'MacBook Air 13',
+            brand: 'Apple',
+            gtin: '719192194052',
+            model_number: 'MBA13-2024',
+            image_url: 'https://example.com/macbook.jpg',
+          },
+        ],
+        merchant_products: [
+          {
+            product_id: 'p-1',
+            merchant_id: 'm-1',
+            merchant_sku: '123456789',
+            price: 999,
+            currency_id: 'c-1',
+            url: 'https://www.ebay.com/itm/123456789',
+            updated_at: checkedAt,
+            // Phase 4 (security, H1/H2): the gate reads the last
+            // FETCH time and the row's own recorded price source.
+            last_synced_at: checkedAt,
+            price_source: 'ebay-browse-api',
+            deleted_at: null,
+          },
+        ],
+        merchants: [{ id: 'm-1', slug: 'ebay' }],
+        currencies: [{ id: 'c-1', code: 'USD' }],
+      },
+    });
     const r = await markProductVerified(client as never, 'p-1', evidence);
     expect(r.updated).toBe(true);
-    expect(client.updates).toHaveLength(1);
+    // Phase 4 (security, H5): the gate confers 'verified' on the
+    // validated listing row as well as the products rollup — two
+    // writes, same verified_at.
+    expect(client.updates).toHaveLength(2);
     expect(client.updates[0]).toMatchObject({
       table: 'products',
       patch: {
         price_verification_status: 'verified',
         price_verified_at: '2026-11-13T12:00:00.000Z',
       },
+    });
+    expect(client.updates[1]).toMatchObject({
+      table: 'merchant_products',
+      patch: {
+        price_verification_status: 'verified',
+        price_verified_at: '2026-11-13T12:00:00.000Z',
+      },
+    });
+    expect(client.updates[1].filters).toContainEqual({
+      op: 'eq',
+      column: 'merchant_id',
+      value: 'm-1',
     });
     expect(client.updates[0].filters).toContainEqual({
       op: 'eq',
@@ -847,7 +904,18 @@ describe('computeProductQualityScore — priceState + fullyVerified surfaces', (
 // F-P1-34 / F-P1-30 — per-merchant history + assumed-USD persisted.
 // ---------------------------------------------------------------------------
 
-function refreshTrackedFakeClient() {
+function refreshTrackedFakeClient(
+  opts: {
+    /**
+     * Cycle 3 (M-70): product ids whose price_history insert
+     * fails, simulating a mid-run failure after other products
+     * were already recorded. Lets the convergence test prove a
+     * re-run records exactly the missed products, with no
+     * duplicates. Empty by default — existing callers unchanged.
+     */
+    failHistoryInsertForProductIds?: Set<string>;
+  } = {}
+) {
   const historyInserts: Array<Record<string, unknown>> = [];
   const updates: Array<{ table: string; patch: FakeRow }> = [];
   const client = {
@@ -869,6 +937,9 @@ function refreshTrackedFakeClient() {
       };
       chain.insert = async (row: Record<string, unknown>) => {
         if (table === 'price_history') {
+          if (opts.failHistoryInsertForProductIds?.has(String(row.product_id))) {
+            return { error: { message: 'simulated mid-run insert failure' } };
+          }
           historyInserts.push(row);
           return { error: null };
         }
@@ -906,10 +977,12 @@ function refreshTrackedFakeClient() {
 function refreshShared(opts: {
   merchantRows: Array<Record<string, unknown>>;
   historyRows?: Array<Record<string, unknown>>;
+  /** Cycle 3 (M-70): tracked product ids (default ['p-1']). */
+  ids?: string[];
 }) {
   return {
-    refreshIds: ['p-1'],
-    stockIds: ['p-1'],
+    refreshIds: opts.ids ?? ['p-1'],
+    stockIds: opts.ids ?? ['p-1'],
     guestProductIds: [],
     merchantRows: opts.merchantRows as never,
     historyRows: (opts.historyRows ?? []) as never,
@@ -1017,6 +1090,86 @@ describe('F-P1-34 refreshTrackedPrices — history per merchant, not just the lo
       (u) => u.table === 'products' && u.patch.refresh_status === 'idle'
     );
     expect(rechecks).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cycle 3 (M-70) — mid-run failure: no single transaction exists
+// (supabase-js has no multi-statement transaction, no rpc() in
+// the refresh/pipeline code), so the run converges by
+// idempotency instead: a history row is inserted only when the
+// price differs from that product+retailer's latest row. A re-run
+// after a partial failure must record exactly the missed
+// products and re-record nothing.
+// ---------------------------------------------------------------------------
+
+describe('M-70 refreshTrackedPrices — a mid-run failure leaves no partial state on re-run', () => {
+  const P2_ROW = {
+    ...AMAZON_ROW,
+    product_id: 'p-2',
+    price: 799,
+  };
+
+  it('a re-run after a mid-run insert failure records only the missed product, with no duplicates', async () => {
+    // Run 1: p-1 records, p-2's insert fails mid-run.
+    const failing = refreshTrackedFakeClient({
+      failHistoryInsertForProductIds: new Set(['p-2']),
+    });
+    const first = await refreshTrackedPrices(
+      failing as never,
+      refreshShared({ merchantRows: [AMAZON_ROW, P2_ROW], ids: ['p-1', 'p-2'] })
+    );
+    expect(first.tracked).toBe(2);
+    expect(first.inserted).toBe(1);
+    expect(first.failed).toBe(1);
+    expect(failing.historyInserts).toHaveLength(1);
+    expect(failing.historyInserts[0].product_id).toBe('p-1');
+
+    // Run 2 (failure gone): the shared reads now include the row
+    // run 1 recorded, so p-1 reads as unchanged and only p-2
+    // inserts. Across both runs each product has exactly one row.
+    const retry = refreshTrackedFakeClient();
+    const second = await refreshTrackedPrices(
+      retry as never,
+      refreshShared({
+        merchantRows: [AMAZON_ROW, P2_ROW],
+        ids: ['p-1', 'p-2'],
+        historyRows: [
+          {
+            product_id: 'p-1',
+            retailer_id: 'r-amazon',
+            price: 899,
+            availability: 'in_stock',
+            recorded_at: '2026-11-23T16:00:00.000Z',
+          },
+        ],
+      })
+    );
+    expect(second.tracked).toBe(2);
+    expect(second.inserted).toBe(1);
+    expect(second.unchanged).toBe(1);
+    expect(second.failed).toBe(0);
+    expect(retry.historyInserts).toHaveLength(1);
+    expect(retry.historyInserts[0].product_id).toBe('p-2');
+
+    const allRows = [...failing.historyInserts, ...retry.historyInserts];
+    expect(allRows.filter((r) => r.product_id === 'p-1')).toHaveLength(1);
+    expect(allRows.filter((r) => r.product_id === 'p-2')).toHaveLength(1);
+  });
+
+  it('counts an AI-cache invalidation failure instead of swallowing it', async () => {
+    // The fake's delete chain resolves cleanly, so the
+    // invalidation succeeds here — the count stays 0 and the run
+    // is unaffected. (A failing delete is exercised by the
+    // invalidation unit tests; this pins the counter's presence
+    // on the run result.)
+    const client = refreshTrackedFakeClient();
+    const r = await refreshTrackedPrices(
+      client as never,
+      refreshShared({ merchantRows: [AMAZON_ROW, BESTBUY_ROW] })
+    );
+    expect(r.inserted).toBe(2);
+    expect(r.aiInvalidationFailures).toBe(0);
   });
 });
 

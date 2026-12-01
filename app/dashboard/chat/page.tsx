@@ -9,6 +9,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { cn } from '@/lib/utils';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 
 interface ChatMessage {
   id: string;
@@ -311,7 +312,8 @@ export default function ChatPage() {
                           onClick={() => router.push(`/products/${p.slug}`)}
                           className="h-auto w-full justify-start gap-2 whitespace-normal rounded-lg p-2 text-left font-normal hover:border-blue-300"
                         >
-                          {p.imageUrl && (
+                          {/* Phase 4 (Audit 3): render gate. */}
+                          {p.imageUrl && isRenderableImageUrl(p.imageUrl) && (
                             <Image src={p.imageUrl} alt={p.name} width={40} height={40} className="h-10 w-10 rounded object-cover" />
                           )}
                           <div className="flex-1 overflow-hidden">

@@ -53,7 +53,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Already-Own-It Guard — SmartBuy AI',
+  title: 'Already-Own-It Guard',
   description:
     'Before you buy, check whether you already saved this — or an equivalent — product in your buy list, wishlists, or saved searches. Saved lists only — no purchase history is recorded.',
   alternates: {
@@ -317,7 +317,7 @@ export default async function OwnItCheckPage({ searchParams }: OwnItCheckProps) 
                 <p className="mt-3 text-sm text-muted-foreground">
                   You are not signed in, so your account buy list and
                   wishlists cannot be checked here.{' '}
-                  <Link href="/login" className="underline underline-offset-4">
+                  <Link href="/sign-in" className="underline underline-offset-4">
                     Sign in
                   </Link>{' '}
                   to check them — your lists saved on this device are

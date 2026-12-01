@@ -821,6 +821,11 @@ describe('listAdminProducts quality-filter path (F-P2-44)', () => {
 
   function client() {
     return fakeClient((table) => {
+      if (table === 'profiles') {
+        // Task 12 (F6): listAdminProducts re-verifies the admin via
+        // the profiles → roles join before touching any table.
+        return ok({ role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } });
+      }
       if (table === 'products') return ok(rows(), 2);
       if (table === 'price_history') {
         return ok([{ product_id: 'p-fresh', recorded_at: freshIso }]);
@@ -830,25 +835,25 @@ describe('listAdminProducts quality-filter path (F-P2-44)', () => {
   }
 
   it('filters by no-GTIN across the whole set (not just one page)', async () => {
-    const result = await listAdminProducts(client(), { noGtin: true, pageSize: 20 });
+    const result = await listAdminProducts(client(), { noGtin: true, pageSize: 20 }, { adminUserId: 'admin-1' });
     expect(result.qualityFiltered).toBe(true);
     expect(result.total).toBe(1);
     expect(result.products.map((p) => p.id)).toEqual(['p-stale']);
   });
 
   it('filters by stale price', async () => {
-    const result = await listAdminProducts(client(), { stale: true, pageSize: 20 });
+    const result = await listAdminProducts(client(), { stale: true, pageSize: 20 }, { adminUserId: 'admin-1' });
     expect(result.total).toBe(1);
     expect(result.products.map((p) => p.id)).toEqual(['p-stale']);
   });
 
   it('filters by missing specs (both products have none)', async () => {
-    const result = await listAdminProducts(client(), { missing: 'specs', pageSize: 20 });
+    const result = await listAdminProducts(client(), { missing: 'specs', pageSize: 20 }, { adminUserId: 'admin-1' });
     expect(result.total).toBe(2);
   });
 
   it('ignores an unknown quality value instead of erroring', async () => {
-    const result = await listAdminProducts(client(), { quality: 'bogus', pageSize: 20 });
+    const result = await listAdminProducts(client(), { quality: 'bogus', pageSize: 20 }, { adminUserId: 'admin-1' });
     expect(result.qualityFiltered).toBeUndefined();
     expect(result.total).toBe(2);
   });

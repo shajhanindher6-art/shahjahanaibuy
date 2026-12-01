@@ -44,7 +44,7 @@ export function StoreSearchLinks({
             <a
               href={searchUrl}
               target="_blank"
-              rel="noopener noreferrer"
+              rel="nofollow sponsored noopener noreferrer"
               className="text-sm underline"
             >
               Search {label} on {store.name} (

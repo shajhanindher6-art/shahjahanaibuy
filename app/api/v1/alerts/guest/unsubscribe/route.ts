@@ -21,6 +21,7 @@ import {
 } from '@/lib/api/middleware';
 import { logApiError } from '@/lib/api/error-logging';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
+import { validateBody, tokenBodySchema } from '@/lib/api/validation';
 
 const UNCHANGED_MESSAGE =
   'If that email alert existed, it is now turned off. You will receive no further alert emails for it.';
@@ -96,7 +97,15 @@ export async function POST(request: NextRequest) {
   if (limited) return limited;
 
   const body = await request.json().catch(() => null);
-  const token = readToken(request, body);
+  // M-30 (Cycle 2) — schema gate. A null/absent body still passes
+  // (all fields optional) so a query-string token keeps working;
+  // a non-string token 400s instead of being silently ignored.
+  const validation = validateBody(tokenBodySchema, body ?? {});
+  if (!validation.success) {
+    const firstError = Object.values(validation.errors).flat()[0];
+    return badRequest(firstError ?? 'Invalid request body');
+  }
+  const token = readToken(request, validation.data);
   if (!token) return badRequest('An unsubscribe token is required');
 
   const result = await unsubscribeByToken(token);

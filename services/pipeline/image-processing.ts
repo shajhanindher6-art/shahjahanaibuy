@@ -59,6 +59,7 @@
 
 import { logger } from '@/lib/config/logger';
 import { validateImageUrl } from '@/lib/image-url';
+import { isSafePublicImageUrl } from '@/services/visual-search';
 import {
   getAllowedImageHosts,
   isAllowedImageHost,
@@ -369,8 +370,27 @@ export interface ImageAccessibility {
  */
 export async function checkImageAccessible(
   url: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  // Phase 4 (security, M7): the SSRF guard is injectable for
+  // tests — the real guard does a live DNS lookup, and the
+  // sandbox resolver answers every hostname with the egress
+  // proxy's CGNAT address (fail-closed), so a hostname test
+  // cannot use the real guard here. IP-literal tests below use
+  // the real guard (no DNS involved).
+  isSafeFn: (value: string) => Promise<boolean> = isSafePublicImageUrl
 ): Promise<ImageAccessibility> {
+  // Phase 4 (security, M7): SSRF guard — the same DNS +
+  // private-IP check visual search uses. A stored private-IP /
+  // metadata URL (which passes the store-time shape validator)
+  // must never become a server-side request. The guard runs
+  // BEFORE any fetch, so an unsafe URL issues no request at all.
+  if (!(await isSafeFn(url))) {
+    return {
+      reachable: false,
+      contentType: null,
+      reason: 'URL failed the public-image check (not a public http(s) URL, or it resolves to a private address)',
+    };
+  }
   try {
     const response = await fetchFn(url, {
       method: 'HEAD',
@@ -440,7 +460,7 @@ export interface ImageStorageUploader {
 
 export type ImageUploadResult =
   | { ok: true; storedUrl: string; path: string }
-  | { ok: false; reason: 'not-configured' | 'fetch-failed' | 'too-large' | 'not-an-image' | 'upload-failed'; detail: string };
+  | { ok: false; reason: 'not-configured' | 'fetch-failed' | 'too-large' | 'not-an-image' | 'upload-failed' | 'unsafe-url'; detail: string };
 
 function storageBucket(): string | null {
   return envNonEmpty('IMAGE_STORAGE_BUCKET');
@@ -462,7 +482,10 @@ export function isImageStorageConfigured(): boolean {
 export async function uploadImageToStorage(
   sourceUrl: string,
   uploader: ImageStorageUploader | null,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  // Phase 4 (security, M7): injectable SSRF guard — same reason
+  // as checkImageAccessible above.
+  isSafeFn: (value: string) => Promise<boolean> = isSafePublicImageUrl
 ): Promise<ImageUploadResult> {
   const bucket = storageBucket();
   if (!bucket || !uploader) {
@@ -471,6 +494,16 @@ export async function uploadImageToStorage(
       reason: 'not-configured',
       detail:
         'Image storage is not configured (IMAGE_STORAGE_BUCKET is unset) — the image was not uploaded and the original URL is kept.',
+    };
+  }
+  // Phase 4 (security, M7): SSRF guard before the GET fetch —
+  // same check as checkImageAccessible above. A private-IP /
+  // metadata source URL must never be fetched server-side.
+  if (!(await isSafeFn(sourceUrl))) {
+    return {
+      ok: false,
+      reason: 'unsafe-url',
+      detail: 'Source URL failed the public-image check (not a public http(s) URL, or it resolves to a private address)',
     };
   }
   let bytes: Uint8Array;
@@ -577,6 +610,13 @@ export interface ImageProcessingOptions {
   fetchFn?: typeof fetch;
   /** When true, HEAD-check every kept image (5s timeout each). */
   checkAccessibility?: boolean;
+  /**
+   * Inject the SSRF guard (tests). Defaults to the real
+   * `isSafePublicImageUrl` — the sandbox resolver answers every
+   * hostname with the egress proxy's CGNAT address, so hostname
+   * tests stub it (see tests/final100-specs-images.test.ts).
+   */
+  isSafeFn?: (value: string) => Promise<boolean>;
 }
 
 export async function processImages(
@@ -642,7 +682,7 @@ export async function processImagesDetailed(
     if (!formatCheck.valid) {
       verificationStatus = 'invalid';
     } else if (options.checkAccessibility) {
-      const access = await checkImageAccessible(url, options.fetchFn ?? fetch);
+      const access = await checkImageAccessible(url, options.fetchFn ?? fetch, options.isSafeFn);
       if (access.reachable) {
         verificationStatus = 'verified';
         reason = null;
@@ -662,7 +702,7 @@ export async function processImagesDetailed(
         uploadStatus = 'not-configured';
         logger.debug('Image processing: storage upload skipped — host not allowlisted', { url });
       } else {
-        const uploaded = await uploadImageToStorage(url, options.storageUploader ?? null, options.fetchFn ?? fetch);
+        const uploaded = await uploadImageToStorage(url, options.storageUploader ?? null, options.fetchFn ?? fetch, options.isSafeFn);
         if (uploaded.ok) {
           uploadedUrl = uploaded.storedUrl;
           uploadStatus = 'stored';

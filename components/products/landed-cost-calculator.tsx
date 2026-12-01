@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -146,6 +146,21 @@ export function LandedCostCalculator({
     return formatPrice(converted, currency, region?.locale ?? 'en-US');
   }
 
+  // Cycle 5 (M-82) — the visitor's own currency leads, USD is the
+  // secondary figure: a Pakistan visitor sees "≈ Rs … · $…" with
+  // PKR first, not USD first. US visitors see plain USD (no
+  // redundant second figure). Same amounts, same honesty labelling
+  // — only the display order changes.
+  function formatAmount(usd: number): ReactNode {
+    if (currency === 'USD') return formatUsd(usd);
+    return (
+      <>
+        {formatLocal(usd)}
+        <span className="text-muted-foreground"> · {formatUsd(usd)}</span>
+      </>
+    );
+  }
+
   // FX status line (Option 12 delta): the feed's own last-update
   // date AND time when reported; an honest "unavailable" when the
   // API returns no fetchedAt (static fallback). Shared wording
@@ -244,36 +259,31 @@ export function LandedCostCalculator({
           <div className="flex justify-between">
             <dt>Product price (cheapest US merchant)</dt>
             <dd>
-              {formatUsd(estimate.priceUsd)}
-              {currency !== 'USD' && <span className="text-muted-foreground"> · {formatLocal(estimate.priceUsd)}</span>}
+              {formatAmount(estimate.priceUsd)}
             </dd>
           </div>
           <div className="flex justify-between">
             <dt>Shipping (your estimate)</dt>
             <dd>
-              {formatUsd(estimate.shippingUsd)}
-              {currency !== 'USD' && <span className="text-muted-foreground"> · {formatLocal(estimate.shippingUsd)}</span>}
+              {formatAmount(estimate.shippingUsd)}
             </dd>
           </div>
           <div className="flex justify-between">
             <dt>Import duty (estimate)</dt>
             <dd>
-              {formatUsd(estimate.dutyUsd)}
-              {currency !== 'USD' && <span className="text-muted-foreground"> · {formatLocal(estimate.dutyUsd)}</span>}
+              {formatAmount(estimate.dutyUsd)}
             </dd>
           </div>
           <div className="flex justify-between">
             <dt>Tax (estimate)</dt>
             <dd>
-              {formatUsd(estimate.vatUsd)}
-              {currency !== 'USD' && <span className="text-muted-foreground"> · {formatLocal(estimate.vatUsd)}</span>}
+              {formatAmount(estimate.vatUsd)}
             </dd>
           </div>
           <div className="flex justify-between border-t pt-2 font-semibold">
             <dt>Estimated landed total</dt>
             <dd>
-              {formatUsd(estimate.totalUsd)}
-              {currency !== 'USD' && <span className="text-muted-foreground"> · {formatLocal(estimate.totalUsd)}</span>}
+              {formatAmount(estimate.totalUsd)}
             </dd>
           </div>
         </dl>

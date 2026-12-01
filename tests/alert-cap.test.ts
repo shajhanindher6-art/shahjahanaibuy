@@ -26,7 +26,7 @@ function createStubSupabase(
 ): AnySupabaseClient {
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select(_cols?: string, selectOpts?: { count?: string; head?: boolean }) {
         builder._countRequested = selectOpts?.count === 'exact';

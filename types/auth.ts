@@ -14,10 +14,9 @@ export interface AuthContextValue {
   isAuthenticated: boolean;
   signIn: (email: string, password: string) => Promise<AuthResult>;
   signUp: (email: string, password: string, fullName?: string) => Promise<AuthResult>;
-  signInWithGoogle: () => Promise<AuthResult>;
-  signOut: () => Promise<void>;
+  signInWithGoogle: (redirectTo?: string) => Promise<AuthResult>;
+  signOut: () => Promise<AuthResult>;
   resetPassword: (email: string) => Promise<AuthResult>;
-  updatePassword: (password: string) => Promise<AuthResult>;
   resendVerification: (email: string) => Promise<AuthResult>;
   refreshProfile: () => Promise<void>;
 }

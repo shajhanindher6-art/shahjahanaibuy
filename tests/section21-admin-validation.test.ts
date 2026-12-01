@@ -116,13 +116,15 @@ vi.mock('@/lib/supabase/service', () => ({
           resolve({ data: [], error: null, count: 0 }),
         single: async () => ({
           data:
-            table === 'merchants'
-              ? state.merchantRow
-              : table === 'community_deals'
-                ? state.dealRow
-                : table === 'products'
-                  ? state.productRow
-                  : null,
+            table === 'profiles'
+              ? { role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } }
+              : table === 'merchants'
+                ? state.merchantRow
+                : table === 'community_deals'
+                  ? state.dealRow
+                  : table === 'products'
+                    ? state.productRow
+                    : null,
           error: null,
         }),
         maybeSingle: async () => ({

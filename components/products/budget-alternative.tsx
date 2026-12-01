@@ -16,6 +16,14 @@
  * service module itself stays server-side (it pulls in the
  * Hugging Face helpers and env validation, which must never enter
  * the client bundle).
+ *
+ * H-06 Task 2 — the alternative's price is the FX-estimated USD
+ * comparison ("≈", `priceEstimateUsd`), rendered with "≈" + its
+ * provenance, under the per-currency original-price lines. The
+ * within-budget check compares the estimate against the USD
+ * budget; the route short-circuits ('within-budget') when the
+ * source product's own estimate is already within budget, so this
+ * component needs no source price at all and takes none.
  */
 
 'use client';
@@ -23,15 +31,19 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, BadgePercent } from 'lucide-react';
-import { Price } from '@/components/region/price';
 import type { BudgetAlternative } from '@/services/alternative-recommender';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  fxEstimateLine,
+} from '@/lib/cheapest-price';
 
 interface BudgetAlternativeResponse {
   success: boolean;
   data?: {
     alternative: BudgetAlternative | null;
     reason: string;
-    sourceLowestPriceUsd: number | null;
+    sourcePriceEstimateUsd: number | null;
     budgetUsd: number;
     note: string | null;
   };
@@ -40,20 +52,18 @@ interface BudgetAlternativeResponse {
 export function BudgetAlternative({
   productSlug,
   budgetUsd,
-  sourcePriceUsd,
 }: {
   productSlug: string;
   budgetUsd: number;
-  /** Real lowest recorded price of the viewed product, when known. */
-  sourcePriceUsd: number | null;
 }) {
   const [alternative, setAlternative] = useState<BudgetAlternative | null>(null);
 
   useEffect(() => {
-    // Not over budget (or no budget / no price to compare) — the
-    // slot stays empty. No request is spent.
+    // No budget — the slot stays empty. No request is spent. The
+    // over-budget gate lives server-side (the route returns
+    // 'within-budget' when the source product's own FX estimate is
+    // already within budget), so no source price is needed here.
     if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) return;
-    if (sourcePriceUsd === null || sourcePriceUsd <= budgetUsd) return;
     let cancelled = false;
     fetch(
       `/api/v1/products/${encodeURIComponent(productSlug)}/budget-alternative?budget=${encodeURIComponent(budgetUsd)}`
@@ -63,8 +73,9 @@ export function BudgetAlternative({
         if (cancelled || !json?.success) return;
         const alt = json.data?.alternative ?? null;
         // The route enforces the 0.95 threshold server-side; only a
-        // real match with a real price inside the budget is shown.
-        if (alt && Number.isFinite(alt.lowestPriceUsd) && alt.lowestPriceUsd <= budgetUsd) {
+        // real match with a real FX-estimated price inside the
+        // budget is shown.
+        if (alt && Number.isFinite(alt.priceEstimateUsd) && alt.priceEstimateUsd <= budgetUsd) {
           setAlternative(alt);
         }
       })
@@ -74,7 +85,7 @@ export function BudgetAlternative({
     return () => {
       cancelled = true;
     };
-  }, [productSlug, budgetUsd, sourcePriceUsd]);
+  }, [productSlug, budgetUsd]);
 
   if (!alternative) return null;
 
@@ -92,9 +103,26 @@ export function BudgetAlternative({
         {alternative.brand ? `${alternative.brand} · ` : ''}
         {Math.round(alternative.similarity * 100)}% vector match
       </p>
-      <div className="mt-3 flex items-center justify-between gap-2">
+      <div className="mt-3 flex items-start justify-between gap-2">
         <span className="text-lg font-bold text-emerald-600">
-          <Price usd={alternative.lowestPriceUsd} />
+          {alternative.cheapestByCurrency.map((entry) => {
+            const estimate = fxEstimateLine(entry);
+            return (
+              <span key={entry.currencyCode} className="block">
+                {formatAmountInCurrency(entry.price, entry.currencyCode)}
+                {entry.currencyAssumed && (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    · {CURRENCY_NOT_RECORDED_LABEL}
+                  </span>
+                )}
+                {estimate !== null && (
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    {estimate} (FX estimate)
+                  </span>
+                )}
+              </span>
+            );
+          })}
         </span>
         <span className="flex items-center gap-1 text-sm font-medium text-blue-600">
           View alternative <ArrowRight className="h-4 w-4" />

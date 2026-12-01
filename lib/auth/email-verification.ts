@@ -62,6 +62,11 @@ export function shouldRedirectToVerifyEmail(
 /** Client-side: record a "Skip for now" so the layout lets the user through. */
 export function setVerifySkippedCookie(): void {
   if (typeof document === 'undefined') return;
+  // B11: Secure flag in production only (HTTPS-only hosting);
+  // local dev stays http, where a secure cookie would never be
+  // set. Path, max-age (7 days) and SameSite are unchanged — the
+  // lifetime is an owner decision, not changed here.
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   document.cookie =
-    `${VERIFY_SKIP_COOKIE}=1; path=/; max-age=${VERIFY_SKIP_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax`;
+    `${VERIFY_SKIP_COOKIE}=1; path=/; max-age=${VERIFY_SKIP_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secure}`;
 }

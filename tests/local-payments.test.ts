@@ -12,7 +12,11 @@ import { resolveCarbonLabel } from '@/lib/sustainability';
 describe('local payments from the store directory', () => {
   it('reports verified methods for Daraz (PK) including COD', () => {
     const daraz = getLocalStores('PK').find((s) => s.slug === 'daraz');
-    expect(daraz).toBeDefined();
+    // Phase 4 (test quality): pin the store identity, not just
+    // existence — a wrong store with the same slug shape would
+    // otherwise pass the toBeDefined guard.
+    expect(daraz?.name).toBe('Daraz');
+    expect(daraz?.countryCode).toBe('PK');
     const info = getPaymentMethodsForStore(daraz!);
     expect(info.verified).toBe(true);
     expect(info.methods.map((m) => m.id)).toContain('cod');
@@ -21,7 +25,8 @@ describe('local payments from the store directory', () => {
 
   it('reports verified methods for Flipkart (IN) including COD and UPI', () => {
     const flipkart = getLocalStores('IN').find((s) => s.slug === 'flipkart');
-    expect(flipkart).toBeDefined();
+    expect(flipkart?.name).toBe('Flipkart');
+    expect(flipkart?.countryCode).toBe('IN');
     const info = getPaymentMethodsForStore(flipkart!);
     expect(info.verified).toBe(true);
     expect(info.methods.map((m) => m.id)).toEqual(
@@ -34,7 +39,8 @@ describe('local payments from the store directory', () => {
     expect(infos.length).toBeGreaterThan(0);
     // eBay US carries no verified payment entry in the directory.
     const ebay = infos.find((i) => i.store.slug === 'ebay');
-    expect(ebay).toBeDefined();
+    expect(ebay?.store.name).toBe('eBay');
+    expect(ebay?.store.countryCode).toBe('US');
     expect(ebay!.verified).toBe(false);
     expect(ebay!.methods).toEqual([]);
     expect(paymentVerificationNote(ebay!)).toContain('not been verified');

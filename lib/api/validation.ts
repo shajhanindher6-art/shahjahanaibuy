@@ -3,20 +3,26 @@
  * Validates request bodies against a schema and returns a typed result.
  *
  * Sections 21–25, J-P1-4 / G-P2-1 — schema validation for mutation
- * routes. ADOPTION (counted 2026-11-13 by grepping `validateBody`
+ * routes. ADOPTION (counted 2026-11-23 by grepping `validateBody`
  * over app/api — re-count before repeating this number):
- * 27 of 107 mutation route files call `validateBody` (16 before
- * this slice; +11 wired in the Final 100% sweep: newsletter
- * subscribe/unsubscribe/confirm, referrals, referrals/click,
- * product-views, analytics/events, affiliate/click,
- * mobile-app/waitlist, wishlists, recommendations/feedback).
- * The ADMIN slice is complete: all 10 admin mutation route files
- * call it. The one admin mutation handler without a gate, DELETE
- * /api/v1/admin/products/[id], takes no body, so there is nothing
- * to validate. The other 80 mutation route files still hand-roll
- * `typeof` checks (or none) — a documented deviation, not a claim
- * of full adoption; POST /api/v1/referrals/attribute stays unwired
- * on purpose (it soft-ignores an invalid code by contract).
+ * 37 of 108 mutation route files call `validateBody` (27 before
+ * this slice; +10 wired in the Cycle 2 public slice: affiliate
+ * geo-click + transform, alerts guest + guest unsubscribe,
+ * comparison, deal-finder, gifts, scan, tools ai-qa,
+ * visual-search). The ADMIN slice is complete: all 10 admin
+ * mutation route files call it. The one admin mutation handler
+ * without a gate, DELETE /api/v1/admin/products/[id], takes no
+ * body, so there is nothing to validate. The PUBLIC slice is
+ * complete too: every public unauthenticated mutating route with a
+ * JSON body is wired. EXEMPT by design (see the M-30 gate test):
+ * the 3 cron POST routes with no body (alerts/check,
+ * notifications/digest, notifications/process — CRON_SECRET is
+ * the gate) and the 2 signature-verified webhooks (Stripe,
+ * smart-home HMAC — the raw-body signature is the gate). The
+ * other 71 mutation route files still hand-roll `typeof` checks
+ * (or none) — a documented deviation, not a claim of full
+ * adoption; POST /api/v1/referrals/attribute stays unwired on
+ * purpose (it soft-ignores an invalid code by contract).
  * Do NOT claim full adoption until a fresh grep says so.
  * A failed check returns 400 via `invalidBodyResponse` (never a
  * 500, never a silent accept) in every route that is wired.
@@ -276,13 +282,17 @@ export const accountDeleteSchema = z.object({
 
 // --- Alerts ---
 
-/** POST /api/v1/alerts/guest — email/productId/targetPrice checks mirror the route. */
+/** POST /api/v1/alerts/guest — email/productId/targetPrice checks mirror the route.
+ * targetPrice + guestToken are nullable: the route stores null for
+ * them when absent (a non-price_drop alert has no target price; a
+ * guest without a token stores null), so a JSON null must pass the
+ * schema and reach the route's own checks instead of 400ing here. */
 export const guestAlertSchema = z.object({
   email: emailField().optional(),
   productId: idField().optional(),
   alertType: textField(30).optional(),
-  targetPrice: finiteNumber().optional(),
-  guestToken: textField(200).optional(),
+  targetPrice: finiteNumber().nullable().optional(),
+  guestToken: textField(200).nullable().optional(),
 });
 
 /** PATCH /api/v1/alerts/[id] — conditionValue is passed through as-is by the route, so it stays untyped here. */
@@ -460,10 +470,17 @@ export const visualSearchSchema = z.object({
   limit: z.number().int().optional(),
 });
 
-/** POST /api/v1/deal-finder — messages are chat turns. */
+/** POST /api/v1/deal-finder — messages are chat turns. The legacy
+ * { message } shape, multi-turn `history`, and `contextProducts`
+ * (product names from the previous assistant turn, sliced to 3 by
+ * the route) are part of the same body and are bounded here too;
+ * the route keeps its own required-ness + follow-up checks. */
 export const dealFinderSchema = z.object({
   country: textField(100).optional(),
+  message: textField(500).optional(),
   messages: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+  history: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+  contextProducts: z.array(z.string().max(200)).max(10).optional(),
 });
 
 /** POST /api/v1/tools/ai-qa. */
@@ -591,11 +608,15 @@ export const factCheckNoteSchema = z.object({
   note: textField(5000).optional(),
 });
 
-/** POST /api/v1/gifts. */
+/** POST /api/v1/gifts — interests is an array of strings or a
+ * comma-separated string (both shapes are read by the route). */
 export const giftsSchema = z.object({
   budgetText: textField(500).optional(),
   country: textField(100).optional(),
   occasion: textField(100).optional(),
+  interests: z
+    .union([z.array(z.string().max(200)).max(50), z.string().max(2000)])
+    .optional(),
 });
 
 /** POST /api/v1/live-sessions. */

@@ -27,6 +27,7 @@
  * the hub is emitted below (Section 14, Chunk 6).
  */
 
+import { headers } from 'next/headers';
 import { appConfig } from '@/lib/config/app';
 import { buildToolsItemListJsonLd, toJsonLd } from '@/lib/json-ld';
 import type { DictKey } from '@/lib/i18n';
@@ -91,8 +92,11 @@ const TOOL_GROUPS: Array<{
       {
         name: 'Currency Converter',
         href: '/tools/currency-converter',
+        // Overnight B2 (M9): matches the tool page's own wording —
+        // live daily feed when reachable, static table as fallback
+        // (reviewed 2026-11-01/02).
         description:
-          'Convert any amount between 51 currencies — for example $999 to PKR. Approximate static rates, reviewed 2026-11-01/02, never a live rate.',
+          'Convert any amount between 51 currencies — for example $999 to PKR. Live daily rate when available, otherwise approximate static rates (reviewed 2026-11-01/02).',
       },
       {
         name: 'Price Alert Simulator',
@@ -153,7 +157,7 @@ const TOOL_GROUPS: Array<{
         name: 'Store Trust Checker',
         href: '/tools/store-trust-checker',
         description:
-          'Pick any of the 84 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
+          'Pick any of the 85 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
       },
       {
         name: 'Inflation-Adjusted (Real-Price) Converter',
@@ -359,11 +363,14 @@ const TOOL_GROUPS: Array<{
 ];
 
 export default function AiToolsHubPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(
             buildToolsItemListJsonLd(

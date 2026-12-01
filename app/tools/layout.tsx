@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI tools \u2014 SmartBuy AI',
+  title: 'AI tools',
   description:
     'The AI tools that make SmartBuy useful every day \u2014 AI that builds your list, counts your spending, manages your subscriptions, answers your questions, and shows your savings.',
   alternates: {

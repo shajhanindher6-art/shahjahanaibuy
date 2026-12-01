@@ -10,8 +10,14 @@ import type { Session, User } from '@supabase/supabase-js';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getProfile } from '@/services/profiles';
 import { runGuestMerge } from '@/lib/guest-merge';
+import {
+  peekPendingReferralCode,
+  clearPendingReferralCode,
+  submitReferralAttribution,
+} from '@/lib/referral';
 import { mapSignUpErrorMessage } from '@/lib/auth/error-messages';
 import { readCaptchaToken } from '@/lib/auth/captcha-client';
+import { isSafeRedirectPath } from '@/lib/utils/safe-redirect';
 import { mapAuthError } from './auth-errors';
 import type { AuthContextValue, AuthResult } from '@/types/auth';
 import type { Profile, UserRole } from '@/types';
@@ -96,7 +102,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // Fire-and-forget on purpose: the merge must never block
             // sign-in, and it never throws. TOKEN_REFRESHED is
             // deliberately excluded — a refresh is not a sign-in.
-            if (event === 'SIGNED_IN') void runGuestMerge();
+            if (event === 'SIGNED_IN') {
+              void runGuestMerge();
+              // Repair Agent C (D3) — referral attribution, moved
+              // here from the deleted app/auth/callback/page.tsx.
+              // Section 15, B13 — a signup that needed email
+              // confirmation had no session on the sign-up page,
+              // so its `?ref=` code is still stored from there.
+              // Attribute it now that the user is signed in, and
+              // likewise for a Google sign-up, whose session only
+              // exists after the OAuth exchange. Fire-and-forget
+              // and idempotent: attribution only ever writes when
+              // profiles.referred_by is still NULL and no
+              // referral_signups row exists, so a returning user
+              // signing in again changes nothing. A failed attempt
+              // keeps the code stored for the next sign-in.
+              const code = peekPendingReferralCode();
+              if (code) {
+                void submitReferralAttribution(code).then((outcome) => {
+                  if (outcome !== 'retry') clearPendingReferralCode();
+                });
+              }
+            }
             await fetchProfile(session.user.id);
           } else {
             setProfile(null);
@@ -117,8 +144,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Section 21–25, Stage J, J-P1-1 — sign-in goes through the
       // rate-limited server proxy (/api/v1/auth/sign-in, 5/min/IP)
       // instead of browser → Supabase directly. The proxy sets the
-      // session cookies server-side and returns the session tokens;
-      // setSession() establishes the browser session, then the flow
+      // session cookies server-side; the browser client re-reads
+      // the session with getSession() after a proxy success
+      // (Repair Agent A, A4 — the proxy returns no tokens any
+      // more, so there is nothing to setSession() with). The flow
       // continues exactly as before (profile fetch, guest merge via
       // the SIGNED_IN listener). A 429/401 from the proxy is
       // honoured, never bypassed. Only a network failure reaching
@@ -150,35 +179,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           success?: boolean;
           data?: {
             user?: { id?: string | null; email?: string | null };
-            session?: { access_token?: string; refresh_token?: string } | null;
           } | null;
-          error?: { message?: string };
+          error?: { message?: string; code?: string };
         } | null;
         if (!res.ok || !payload?.success) {
+          // Repair Agent A (A3): the proxy answers an unconfirmed
+          // email with the distinct code EMAIL_NOT_CONFIRMED and
+          // the same generic wording as any other failure — map
+          // it to the email-not-confirmed code/message so the
+          // sign-in page can offer its resend link. Only reachable
+          // with a correct password, so nothing is enumerated.
+          if (payload?.error?.code === 'EMAIL_NOT_CONFIRMED') {
+            return authFailure(
+              { code: 'email_not_confirmed', message: 'Email not confirmed' },
+              'Failed to sign in. Check your connection and try again.'
+            );
+          }
           return authFailure(
             payload?.error?.message ?? 'Invalid email or password.',
             'Failed to sign in. Check your connection and try again.'
           );
         }
-        const session = payload.data?.session;
-        if (session?.access_token && session?.refresh_token) {
-          const { data: sessionData } = await supabase.auth.setSession({
-            access_token: session.access_token,
-            refresh_token: session.refresh_token,
-          });
-          if (sessionData.user) {
-            setUser(sessionData.user);
-            await fetchProfile(sessionData.user.id);
-          }
-        } else if (payload.data?.user?.id) {
-          // No tokens (should not happen) — re-read the session
-          // the proxy set via cookies.
-          const { data: sessionData } = await supabase.auth.getSession();
-          if (sessionData.session?.user) {
-            setUser(sessionData.session.user);
-            await fetchProfile(sessionData.session.user.id);
-          }
+        // Repair Agent A (A4): no tokens come back from the proxy
+        // any more — re-read the session the proxy set via cookies.
+        // (This is the no-token fallback pattern that already lived
+        // below; it is now the only path.)
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData.session?.user) {
+          setUser(sessionData.session.user);
+          await fetchProfile(sessionData.session.user.id);
         }
+        // No readable session yet (cookies still landing): the
+        // SIGNED_IN listener picks the session up when it arrives.
         return { success: true };
       } catch (err) {
         return authFailure(err, 'Failed to sign in. Check your connection and try again.');
@@ -193,7 +225,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // signIn: /api/v1/auth/sign-up (5/min/IP, anti-enumeration —
       // an existing email gets the same success shape as a fresh
       // one). Response shapes are unchanged, so the sign-up page
-      // branches exactly as before.
+      // branches exactly as before. Repair Agent A (A4): the proxy
+      // returns no tokens any more — a successful sign-up re-reads
+      // the session with getSession() instead of setSession().
       const captchaToken = readCaptchaToken();
       try {
         let res: Response;
@@ -215,6 +249,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             password,
             options: {
               data: { full_name: fullName ?? '' },
+              // Repair Agent A (A10): the proxy path sends
+              // emailRedirectTo (see the sign-up route); the
+              // fallback used to omit it, so a confirmation link
+              // from the fallback path landed on Supabase's
+              // default redirect instead of /auth/callback. The
+              // fallback itself stays (owner decision).
+              emailRedirectTo: `${window.location.origin}/auth/callback`,
             },
           });
           if (error) {
@@ -238,7 +279,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           success?: boolean;
           data?: {
             user?: { id?: string | null; email?: string | null };
-            session?: { access_token?: string; refresh_token?: string } | null;
             message?: string;
           } | null;
           error?: { message?: string };
@@ -263,16 +303,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (payload.data?.message) {
           return { success: true, error: payload.data.message };
         }
-        const session = payload.data?.session;
-        if (session?.access_token && session?.refresh_token) {
-          const { data: sessionData } = await supabase.auth.setSession({
-            access_token: session.access_token,
-            refresh_token: session.refresh_token,
-          });
-          if (sessionData.user) {
-            setUser(sessionData.user);
-            await fetchProfile(sessionData.user.id);
-          }
+        // Repair Agent A (A4): no tokens come back from the proxy
+        // any more — re-read the session the proxy set via cookies.
+        // No readable session means the account needs email
+        // confirmation (same message as before).
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData.session?.user) {
+          setUser(sessionData.session.user);
+          await fetchProfile(sessionData.session.user.id);
           return { success: true };
         }
         return {
@@ -286,12 +324,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [supabase, fetchProfile]
   );
 
-  const signInWithGoogle = useCallback(async (): Promise<AuthResult> => {
+  const signInWithGoogle = useCallback(async (redirectTo?: string): Promise<AuthResult> => {
     try {
-      const redirectTo = `${window.location.origin}/auth/callback`;
+      // Instant signup: a ?redirect= on the sign-in page used to be
+      // lost through the Google flow (the callback defaulted to
+      // /dashboard), so a user who hit a protected page, signed in
+      // with Google, and landed on /dashboard instead of where they
+      // were going. Carry a validated same-origin path through as
+      // the callback's ?next= (isSafeRedirectPath rejects absolute
+      // URLs, protocol-relative URLs and control characters — an
+      // unvalidated value here would be an open redirect). No
+      // redirect (or an unsafe one) keeps the old default.
+      const next = redirectTo && isSafeRedirectPath(redirectTo) ? redirectTo : null;
+      const redirectToUrl =
+        `${window.location.origin}/auth/callback` +
+        (next ? `?next=${encodeURIComponent(next)}` : '');
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo },
+        options: { redirectTo: redirectToUrl },
       });
       if (error) return authFailure(error, 'Google Sign-In is not available. Please use email/password.');
       return { success: true };
@@ -300,10 +350,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [supabase]);
 
-  const signOut = useCallback(async (): Promise<void> => {
-    await supabase.auth.signOut();
+  // Repair Agent A (A6): signOut used to ignore the { error }
+  // from Supabase and clear local state unconditionally, so a
+  // failed sign-out looked successful. The error is now checked
+  // and returned; local state is cleared only on success. The
+  // dashboard sidebar checks the result and shows its existing
+  // signOutError UI on failure.
+  //
+  // Task 10 (F4): the try/catch makes the AuthResult contract
+  // total — signOut() never throws. A network or server error is
+  // RETURNED as { error } by @supabase/auth-js (verified in the
+  // installed 2.118.0: GoTrueAdminApi.signOut returns { error }
+  // for any AuthError, including AuthRetryableFetchError on a
+  // network failure, and re-throws only non-AuthErrors), so the
+  // { error } branch above already covers the normal failure
+  // modes. The catch below covers the remaining case — an
+  // unexpected exception (storage/lock) — so no caller can see
+  // an unhandled rejection instead of an AuthResult.
+  const signOut = useCallback(async (): Promise<AuthResult> => {
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        return authFailure(
+          error,
+          "We couldn't sign you out. Check your connection and try again."
+        );
+      }
+    } catch (err) {
+      return authFailure(
+        err,
+        "We couldn't sign you out. Check your connection and try again."
+      );
+    }
     setProfile(null);
     setUser(null);
+    return { success: true };
   }, [supabase]);
 
   const resetPassword = useCallback(
@@ -321,27 +402,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [supabase]
   );
 
-  const updatePassword = useCallback(
-    async (password: string): Promise<AuthResult> => {
-      try {
-        const { error } = await supabase.auth.updateUser({ password });
-        if (error) return authFailure(error, 'Failed to update your password. Check your connection and try again.');
-        return { success: true };
-      } catch (err) {
-        return authFailure(err, 'Failed to update your password. Check your connection and try again.');
-      }
-    },
-    [supabase]
-  );
-
+  // Task 8 (F1 / M-12): there is deliberately NO client-side
+  // updatePassword here any more. The old one called
+  // `supabase.auth.updateUser({ password })` directly, so any code
+  // with a session could change the account password — the recovery
+  // page was its only caller and now goes through the server route
+  // POST /api/v1/auth/recovery/complete, which verifies the
+  // server-issued recovery marker first. Removing this function
+  // eliminates the unguarded client-side password-update path
+  // entirely; do not re-add it.
   const resendVerification = useCallback(
     async (email: string): Promise<AuthResult> => {
+      // Repair Agent A (A5): resend goes through the rate-limited
+      // server proxy (/api/v1/auth/resend, 5/min/IP) instead of
+      // browser → Supabase directly. The proxy always answers the
+      // same generic success (anti-enumeration), so a 429 is the
+      // only distinguishing failure the client surfaces. Only a
+      // network failure reaching the proxy falls back to the direct
+      // call (same pattern as signIn/signUp). The client-side 60s
+      // cooldown stays as well.
       try {
-        const { error } = await supabase.auth.resend({
-          type: 'signup',
-          email,
-        });
-        if (error) return authFailure(error, 'Failed to resend the verification email. Check your connection and try again.');
+        let res: Response;
+        try {
+          res = await fetch('/api/v1/auth/resend', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+        } catch {
+          const { error } = await supabase.auth.resend({
+            type: 'signup',
+            email,
+          });
+          if (error) return authFailure(error, 'Failed to resend the verification email. Check your connection and try again.');
+          return { success: true };
+        }
+        if (res.status === 429) {
+          return authFailure(
+            'Too many requests. Please wait a minute and try again.',
+            'Failed to resend the verification email. Check your connection and try again.'
+          );
+        }
+        if (!res.ok) {
+          return authFailure(
+            'Failed to resend the verification email. Check your connection and try again.',
+            'Failed to resend the verification email. Check your connection and try again.'
+          );
+        }
         return { success: true };
       } catch (err) {
         return authFailure(err, 'Failed to resend the verification email. Check your connection and try again.');
@@ -369,7 +476,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signInWithGoogle,
     signOut,
     resetPassword,
-    updatePassword,
     resendVerification,
     refreshProfile,
   };

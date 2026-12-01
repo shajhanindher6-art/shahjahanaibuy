@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { validateGtin } from '@/lib/gtin';
 import { validateImageUrl } from '@/lib/image-url';
+import { isCurrencyCode } from '@/lib/currency-converter';
 
 export const availabilitySchema = z.enum([
   'in_stock',
@@ -61,7 +62,19 @@ export const rawProductDataSchema = z.object({
   // update to an already-catalogued product is not an insertion
   // and is not gated here.
   price: z.number().min(0, 'price must be non-negative'),
-  currency: z.string().length(3, 'currency must be a 3-letter ISO code'),
+  // Phase 2 — currency is a supported code, not just any 3
+  // letters: length(3) let 'XXX' (the ISO "no currency" code)
+  // and any 3-letter garbage through. The intake review already
+  // rejects unknown codes; this gate now matches it, using the
+  // app's own 51-currency list (lib/currency-converter.ts).
+  // Lowercase passes here (it is upper-cased downstream) — the
+  // check is on the upper-cased form.
+  currency: z
+    .string()
+    .refine(
+      (code) => isCurrencyCode(code),
+      'currency must be a supported 3-letter ISO code'
+    ),
   availability: availabilitySchema,
   url: z.string().url().optional().nullable(),
   raw: z.record(z.unknown()).optional(),
@@ -91,7 +104,16 @@ export const rawProductDataSchema = z.object({
         // FINAL 100% (F-P1-47): variant model number, for the
         // variant model leg in matchVariant.
         modelNumber: z.string().max(100).optional().nullable(),
-        imageUrl: z.string().url().optional(),
+        // Phase 4 (Audit 3): same image rule as top-level
+        // images[] above — a bare z.string().url() accepts data:/
+        // javascript: URLs, which must never be stored.
+        imageUrl: z
+          .string()
+          .url()
+          .optional()
+          .refine((u) => !u || validateImageUrl(u).valid, {
+            message: 'variant imageUrl must be a valid https image URL',
+          }),
         inStock: z.boolean().optional(),
         sortOrder: z.number().int().optional(),
       })

@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Budget-to-Cart Allocator \u2014 SmartBuy AI',
+  title: 'Budget-to-Cart Allocator',
   description:
     'One bundle, one budget \u2014 the best combination across the categories you need, from recorded prices only.',
   alternates: {

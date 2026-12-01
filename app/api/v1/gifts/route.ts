@@ -30,6 +30,7 @@ import { listPublicProducts } from '@/lib/public-products';
 import { buildGeoAffiliateUrl, isGeoAffiliateEnabled } from '@/services/affiliate-geo';
 import { bestCoupon, couponValueLabel, type DealCoupon } from '@/lib/deal-math';
 import { findGiftPicks, SHIPPING_NOTE, type GiftCandidate } from '@/services/gift-finder';
+import { validateBody, giftsSchema } from '@/lib/api/validation';
 
 import { logApiError } from '@/lib/api/error-logging';
 export async function POST(request: NextRequest) {
@@ -42,10 +43,20 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const occasion = typeof body?.occasion === 'string' ? body.occasion.trim() : '';
-    const budgetText = typeof body?.budgetText === 'string' ? body.budgetText.trim() : '';
-    const country = typeof body?.country === 'string' ? body.country.trim().toUpperCase() : '';
-    const interestsRaw = body?.interests;
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). The route's
+    // own parsing below (array-or-comma-string interests, budget
+    // text) is unchanged; the schema only rejects wrong types and
+    // over-long values before it runs.
+    const validation = validateBody(giftsSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const validated = validation.data;
+    const occasion = typeof validated.occasion === 'string' ? validated.occasion.trim() : '';
+    const budgetText = typeof validated.budgetText === 'string' ? validated.budgetText.trim() : '';
+    const country = typeof validated.country === 'string' ? validated.country.trim().toUpperCase() : '';
+    const interestsRaw = validated.interests;
     const interests: string[] = Array.isArray(interestsRaw)
       ? interestsRaw.filter((s): s is string => typeof s === 'string')
       : typeof interestsRaw === 'string'

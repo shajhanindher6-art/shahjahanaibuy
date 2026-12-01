@@ -24,7 +24,7 @@ import { SEASONAL_EVENTS } from '@/components/seasonal/events';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Seasonal events — SmartBuy AI',
+  title: 'Seasonal events',
   description:
     'The year’s big sale events, and how to shop each one without trusting the badge — check the price history, set an alert at the price you would actually pay, and let the alert decide.',
   alternates: {

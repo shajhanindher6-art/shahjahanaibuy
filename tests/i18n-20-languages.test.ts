@@ -2,17 +2,26 @@
  * Tests for the 20-language i18n expansion (S5#12, lib/i18n.ts +
  * lib/region.ts).
  *
- * Key parity (167 DictKeys × 20 languages), detection (country →
+ * Key parity (168 DictKeys × 20 languages), detection (country →
  * language, browser tag → language), the auto-translated label set,
  * and the RTL flag. Translations themselves are machine
  * translations — these tests check coverage and plumbing, not
  * linguistic quality.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DICTIONARIES, dirForLanguage, tFor, type DictKey } from '@/lib/i18n';
+import {
+  bannerText,
+  dirForLanguage,
+  getDictionary,
+  isLocaleLoaded,
+  loadAllLocales,
+  registerDictionary,
+  tFor,
+  type DictKey,
+} from '@/lib/i18n';
 import {
   AUTO_TRANSLATED_LANGUAGES,
   COUNTRY_LANGUAGE,
@@ -55,6 +64,7 @@ const EXPECTED_KEYS: DictKey[] = [
   'inStock',
   'outOfStock',
   'noListings',
+  'bannerDetected',
   'bannerChange',
   'bannerDismiss',
   'footerProduct',
@@ -206,6 +216,10 @@ const EXPECTED_KEYS: DictKey[] = [
 
 const NEW_12 = ['ar', 'zh', 'ja', 'ko', 'hi', 'bn', 'nl', 'sv', 'pl', 'ru', 'id', 'vi'] as const;
 
+// Phase 5.5 Task C: dictionaries are lazy now — load all 20 once
+// for the whole file (same keys, same values, loaded on demand).
+beforeAll(async () => { await loadAllLocales(); });
+
 describe('20-language registry', () => {
   it('supports exactly 20 languages', () => {
     expect(SUPPORTED_LANGUAGES).toHaveLength(20);
@@ -213,22 +227,25 @@ describe('20-language registry', () => {
     expect(new Set(SUPPORTED_LANGUAGES).size).toBe(20);
   });
 
-  it('has one dictionary per language with all 167 keys, no more and no fewer', () => {
-    expect(Object.keys(DICTIONARIES).sort()).toEqual([...SUPPORTED_LANGUAGES].sort());
+  it('has one dictionary per language with all 168 keys, no more and no fewer', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
-      const keys = Object.keys(DICTIONARIES[lang]).sort();
+      expect(isLocaleLoaded(lang)).toBe(true);
+      const keys = Object.keys(getDictionary(lang)).sort();
       expect(keys).toEqual([...EXPECTED_KEYS].sort());
       for (const key of EXPECTED_KEYS) {
-        expect(typeof DICTIONARIES[lang][key]).toBe('string');
-        expect(DICTIONARIES[lang][key].length).toBeGreaterThan(0);
+        expect(typeof getDictionary(lang)[key]).toBe('string');
+        expect(getDictionary(lang)[key].length).toBeGreaterThan(0);
       }
     }
   });
 
   it('keeps the original 8 languages (no regression)', () => {
     for (const lang of ['en', 'ur', 'de', 'fr', 'es', 'it', 'pt', 'tr'] as const) {
-      expect(tFor(lang, 'navHome')).toBeTruthy();
-      expect(tFor(lang, 'buy')).toBeTruthy();
+      // Phase 4 (test quality): a truthy check passes when the
+      // translator echoes the untranslated key back. A real
+      // translation never equals the raw key.
+      expect(tFor(lang, 'navHome')).not.toBe('navHome');
+      expect(tFor(lang, 'buy')).not.toBe('buy');
     }
     expect(tFor('de', 'buy')).toBe('Kaufen');
     expect(tFor('ur', 'buy')).toBe('Kharidein');
@@ -364,7 +381,7 @@ describe('heroSubtitle — single source of truth (Section 14, I-1)', () => {
     expect(tFor('en', 'heroSubtitle')).not.toMatch(/real-?time/i);
     expect(tFor('en', 'heroSubtitle')).not.toContain('price-drop alerts');
     for (const lang of SUPPORTED_LANGUAGES) {
-      expect(DICTIONARIES[lang].heroSubtitle.length).toBeGreaterThan(0);
+      expect(getDictionary(lang).heroSubtitle.length).toBeGreaterThan(0);
     }
   });
 
@@ -377,14 +394,18 @@ describe('heroSubtitle — single source of truth (Section 14, I-1)', () => {
 });
 
 describe('tFor fallback', () => {
-  it('returns the English string for a missing key instead of crashing', () => {
-    const dict = DICTIONARIES.ja as Record<string, string | undefined>;
-    const saved = dict.buy;
-    delete dict.buy;
+  it('returns the English string for a missing key instead of crashing', async () => {
+    // A partial dictionary (one key missing) must fall back to
+    // English for that key, never undefined — register the partial
+    // copy, assert, then restore the pristine dictionary.
+    const { dictionary: jaDictionary } = await import('@/lib/i18n/locales/ja');
+    const partial = { ...jaDictionary } as Record<string, string | undefined>;
+    delete partial.buy;
+    registerDictionary('ja', partial as Record<DictKey, string>);
     try {
-      expect(tFor('ja', 'buy')).toBe(DICTIONARIES.en.buy);
+      expect(tFor('ja', 'buy')).toBe(getDictionary('en').buy);
     } finally {
-      if (saved !== undefined) dict.buy = saved;
+      registerDictionary('ja', jaDictionary);
     }
   });
 });
@@ -416,6 +437,34 @@ describe('Section 15, C3 — tool / dashboard / product-detail keys', () => {
       expect(tFor(lang, 'dashNoSavings')).not.toBe(tFor('en', 'dashNoSavings'));
       expect(tFor(lang, 'productAiSummary')).not.toBe(tFor('en', 'productAiSummary'));
       expect(tFor(lang, 'toolHeadingBestTime')).not.toBe(tFor('en', 'toolHeadingBestTime'));
+    }
+  });
+});
+
+describe('bannerDetected — region banner translation (Overnight B5)', () => {
+  it('restores the pre-Section-16 English template with placeholders', () => {
+    expect(tFor('en', 'bannerDetected')).toBe(
+      "You're browsing from {country} — prices shown in {currency} (≈)",
+    );
+  });
+
+  it('renders the banner sentence in the UI language, not English', () => {
+    // Exact German rendering, placeholders filled.
+    expect(bannerText('de', 'Deutschland', 'EUR')).toBe(
+      'Du surfst aus Deutschland — Preise werden in EUR angezeigt (≈)',
+    );
+    // Every other language fills both placeholders and differs
+    // from the English rendering — the Section 16 regression was
+    // an English-only banner for all 19 other languages.
+    const english = bannerText('en', 'Testland', 'XXX');
+    for (const lang of SUPPORTED_LANGUAGES) {
+      if (lang === 'en') continue;
+      const rendered = bannerText(lang, 'Testland', 'XXX');
+      expect(rendered).toContain('Testland');
+      expect(rendered).toContain('XXX');
+      expect(rendered).not.toContain('{country}');
+      expect(rendered).not.toContain('{currency}');
+      expect(rendered).not.toBe(english);
     }
   });
 });
