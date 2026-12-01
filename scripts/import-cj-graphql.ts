@@ -28,6 +28,7 @@
  *   npx tsx scripts/import-cj-graphql.ts --gtin 9781234567897 --dry-run
  *   npx tsx scripts/import-cj-graphql.ts --dry-run --limit 100
  *   npx tsx scripts/import-cj-graphql.ts --limit 1000 --only-with-gtin
+ *   npx tsx scripts/import-cj-graphql.ts --limit 1000 --live
  *   npm run import:cj-graphql -- --dry-run
  *
  * Flags:
@@ -40,7 +41,14 @@
  *   --page-size <n>     products per API call (default 1000, max 10000)
  *   --min-interval-ms <n> ms between calls (default 1000)
  *   --probe             one call, limit 1 — no upsert, prints the result
- *   --dry-run           parse + filter only, no database writes
+ *   --live              write to the database (REQUIRED for any
+ *                       write). WITHOUT --live the run is a dry
+ *                       run: parse + filter only, no database
+ *                       writes (Cycle 4, M-96 — dry-run is the
+ *                       default, --live is explicit opt-in).
+ *   --dry-run           accepted for backward compatibility;
+ *                       dry-run is already the default, so this
+ *                       flag changes nothing.
  *
  * Exit code 0 on success, 1 on any fatal error.
  */
@@ -73,7 +81,8 @@ export interface CliOptions {
   dryRun: boolean;
 }
 
-function parseArgs(argv: string[]): CliOptions {
+/** Exported for tests: the CLI default is dry-run (M-96). */
+export function parseArgs(argv: string[]): CliOptions {
   const get = (flag: string, fallback: string): string => {
     const idx = argv.indexOf(flag);
     return idx >= 0 && argv[idx + 1] !== undefined ? argv[idx + 1] : fallback;
@@ -99,7 +108,9 @@ function parseArgs(argv: string[]): CliOptions {
       env.cjGraphqlMinIntervalMs ?? 1000,
     ),
     probe: argv.includes('--probe'),
-    dryRun: argv.includes('--dry-run'),
+    // Cycle 4 (M-96) — dry-run is the DEFAULT (see
+    // scripts/import-cj-feed.ts): only an explicit --live writes.
+    dryRun: !argv.includes('--live'),
   };
 }
 
@@ -108,7 +119,7 @@ export async function importCjGraphql(options: CliOptions): Promise<ImportStats>
   if (!options.dryRun && !options.probe && !supabase) {
     throw new Error(
       'Supabase service client is not configured (SUPABASE_SERVICE_ROLE_KEY is missing). ' +
-        'The importer writes through the service role only — set the key or use --dry-run.',
+        'The importer writes through the service role only — set the key and pass --live to write.',
     );
   }
 
@@ -138,6 +149,10 @@ export async function importCjGraphql(options: CliOptions): Promise<ImportStats>
     withIdentifier: 0,
     errors: 0,
     wouldUpsert: 0,
+    // Phase 2 — the GraphQL path is paginated, not batched, so
+    // it does not count in-batch duplicate GTINs (the feed
+    // importer does, in its flush). Reported as 0, not guessed.
+    duplicateGtins: 0,
   };
 
   const config: CjGraphqlConfig = {

@@ -22,6 +22,11 @@ import Link from 'next/link';
 import { Bell, Heart, Sparkles, TrendingDown } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Price } from '@/components/region/price';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  formatUsdAmount,
+} from '@/lib/cheapest-price';
 import type { DigestData } from '@/app/api/v1/dashboard/digest/route';
 
 export function DigestGrid() {
@@ -159,7 +164,12 @@ export function DigestGrid() {
                       <span className="block truncate text-sm font-medium">{rec.name}</span>
                       <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <span className="font-semibold text-foreground">
-                          <Price usd={rec.lowestPriceUsd} />
+                          {/* H-06 Task 2 — first per-currency original
+                              + the FX estimate ("≈"); never a bare
+                              USD price from a raw listing. */}
+                          {rec.cheapestByCurrency.length > 0
+                            ? `${formatAmountInCurrency(rec.cheapestByCurrency[0].price, rec.cheapestByCurrency[0].currencyCode)}${rec.cheapestByCurrency[0].currencyAssumed ? ` (${CURRENCY_NOT_RECORDED_LABEL})` : ''}${rec.cheapestByCurrency.length > 1 ? ` +${rec.cheapestByCurrency.length - 1} more` : ''} · ≈ ${formatUsdAmount(rec.priceEstimateUsd)}`
+                            : `≈ ${formatUsdAmount(rec.priceEstimateUsd)}`}
                         </span>
                         <span>
                           {Math.round(rec.similarity * 100)}% similar to {rec.basedOnProductName}

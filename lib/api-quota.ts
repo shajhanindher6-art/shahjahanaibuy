@@ -230,18 +230,45 @@ export interface DurableQuotaStoreOptions {
  * (035 not applied yet), network error — falls back to the
  * in-memory store for that call, so quota enforcement degrades to
  * today's behaviour instead of blocking traffic. The fallback is
- * logged once per process to avoid log spam.
+ * logged once per process to avoid log spam — and in production
+ * it is logged LOUD (logger.error, B10): an in-memory quota does
+ * not survive a restart and is inconsistent across instances, so
+ * the owner must see it. Fail-closed is an owner decision, not
+ * made here.
  */
 export function createDurableQuotaStore(
   options: DurableQuotaStoreOptions = {}
 ): QuotaStore {
   const fallback = options.fallback ?? createMemoryQuotaStore();
   let warned = false;
+  let errored = false;
 
   function warnOnce(message: string, error?: unknown) {
     if (warned) return;
     warned = true;
     logger.warn(message, error !== undefined ? { error: String(error) } : undefined);
+  }
+
+  /**
+   * B10: LOUD log for the in-memory fallback in production — the
+   * same once-per-process guard as warnOnce, but at error level
+   * so it is not buried. The message says plainly that quota
+   * enforcement is degraded (per-process, per-instance).
+   */
+  function errorOnceProduction(message: string, error?: unknown) {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (errored) return;
+    errored = true;
+    logger.error(message, error !== undefined ? { error: String(error) } : undefined);
+  }
+
+  /** Warn in dev/test, error LOUD in production — same message. */
+  function warnOrErrorProduction(message: string, error?: unknown) {
+    warnOnce(message, error);
+    errorOnceProduction(
+      `${message} — in-memory quota in production: limits reset on restart and differ per instance; apply migration 035 / set SUPABASE_SERVICE_ROLE_KEY to restore durable enforcement.`,
+      error
+    );
   }
 
   return {
@@ -251,7 +278,7 @@ export function createDurableQuotaStore(
           ? options.serviceClient
           : createSupabaseServiceClient();
       if (!service) {
-        warnOnce('Durable quota store unavailable (no service-role client); using in-memory quota store');
+        warnOrErrorProduction('Durable quota store unavailable (no service-role client); using in-memory quota store');
         return fallback.checkAndIncrement(bucketKey, limit, tier, now);
       }
 
@@ -334,7 +361,7 @@ export function createDurableQuotaStore(
         }
         return checkQuotaDecision(count, limit, tier, resetAt);
       } catch (err) {
-        warnOnce(
+        warnOrErrorProduction(
           'Durable quota write failed (migration 035 may not be applied yet); using in-memory quota store',
           err
         );

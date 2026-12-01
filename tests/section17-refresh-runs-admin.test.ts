@@ -23,15 +23,35 @@ type FakeQueryResult = {
   error: { code?: string; message?: string } | null;
 };
 
-function fakeClient(result: FakeQueryResult): AnySupabaseClient {
+/** Admin profile row the Task 12 assert re-reads from `profiles`. */
+const ADMIN_PROFILE_ROW: FakeQueryResult = {
+  data: { role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } },
+  error: null,
+};
+
+const ADMIN_USER_ID = 'admin-1';
+
+function fakeClient(result: FakeQueryResult, profileResult: FakeQueryResult = ADMIN_PROFILE_ROW): AnySupabaseClient {
   return {
-    from: () => ({
-      select: () => ({
-        order: () => ({
-          limit: async () => result,
+    from: (table: string) => {
+      if (table === 'profiles') {
+        // assertAdminServiceAccess: .from('profiles').select(...).eq('id', id).single()
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => profileResult,
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          order: () => ({
+            limit: async () => result,
+          }),
         }),
-      }),
-    }),
+      };
+    },
   } as unknown as AnySupabaseClient;
 }
 
@@ -60,7 +80,7 @@ describe('listRefreshRuns', () => {
       data: null,
       error: { code: 'PGRST205', message: 'Could not find the table' },
     });
-    const result = await listRefreshRuns(client);
+    const result = await listRefreshRuns(client, 50, { adminUserId: ADMIN_USER_ID });
     expect(result.tableMissing).toBe(true);
     expect(result.runs).toEqual([]);
     expect(result.error).toBeUndefined();
@@ -71,7 +91,7 @@ describe('listRefreshRuns', () => {
       data: null,
       error: { code: '42P01', message: 'relation "price_refresh_runs" does not exist' },
     });
-    const result = await listRefreshRuns(client);
+    const result = await listRefreshRuns(client, 50, { adminUserId: ADMIN_USER_ID });
     expect(result.tableMissing).toBe(true);
     expect(result.runs).toEqual([]);
   });
@@ -79,7 +99,7 @@ describe('listRefreshRuns', () => {
   it('returns the runs newest-first when the table exists', async () => {
     const rows = [runRow({ id: 'run-new' }), runRow({ id: 'run-old', started_at: '2026-11-11T06:00:00.000Z' })];
     const client = fakeClient({ data: rows, error: null });
-    const result = await listRefreshRuns(client);
+    const result = await listRefreshRuns(client, 50, { adminUserId: ADMIN_USER_ID });
     expect(result.tableMissing).toBe(false);
     expect(result.runs).toHaveLength(2);
     expect(result.runs[0].id).toBe('run-new');
@@ -87,7 +107,7 @@ describe('listRefreshRuns', () => {
 
   it('returns an empty list (not tableMissing) when the table exists but no run was recorded', async () => {
     const client = fakeClient({ data: [], error: null });
-    const result = await listRefreshRuns(client);
+    const result = await listRefreshRuns(client, 50, { adminUserId: ADMIN_USER_ID });
     expect(result).toEqual({ runs: [], tableMissing: false });
   });
 
@@ -96,10 +116,20 @@ describe('listRefreshRuns', () => {
       data: null,
       error: { code: '42501', message: 'permission denied' },
     });
-    const result = await listRefreshRuns(client);
+    const result = await listRefreshRuns(client, 50, { adminUserId: ADMIN_USER_ID });
     expect(result.tableMissing).toBe(false);
     expect(result.runs).toEqual([]);
     expect(result.error).toContain('permission denied');
+  });
+
+  it('throws for a non-admin caller before touching the runs table (Task 12 fail-closed contract)', async () => {
+    const client = fakeClient(
+      { data: [], error: null },
+      { data: { role_id: 'role-user', roles: { name: 'user', permissions: [] } }, error: null }
+    );
+    await expect(listRefreshRuns(client, 50, { adminUserId: 'user-1' })).rejects.toThrow(
+      'Admin access required'
+    );
   });
 });
 

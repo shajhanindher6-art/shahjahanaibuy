@@ -263,14 +263,14 @@ import { POST as alertsCheckPOST } from '@/app/api/v1/alerts/check/route';
 function refreshRequest(ip = '203.0.113.10'): NextRequest {
   return new NextRequest('http://localhost/api/v1/prices/refresh', {
     method: 'POST',
-    headers: { authorization: 'Bearer test-cron-secret', 'x-real-ip': ip },
+    headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': ip },
   });
 }
 
 function alertsCheckRequest(ip = '203.0.113.11'): NextRequest {
   return new NextRequest('http://localhost/api/v1/alerts/check', {
     method: 'POST',
-    headers: { authorization: 'Bearer test-cron-secret', 'x-real-ip': ip },
+    headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': ip },
   });
 }
 
@@ -282,7 +282,7 @@ function repoFile(...parts: string[]): string {
 }
 
 beforeEach(() => {
-  process.env.CRON_SECRET = 'test-cron-secret';
+  process.env.CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
   process.env.EBAY_CLIENT_ID = 'test-client-id';
   process.env.EBAY_CLIENT_SECRET = 'test-client-secret';
   resetFakeDb();
@@ -558,11 +558,12 @@ describe('P1-7 run-in-progress guard', () => {
     expect(stale?.finished_at).toBeTruthy();
   });
 
-  it('fails open when the runs table does not exist yet (migration 040 not applied)', async () => {
+  it('fails CLOSED when the runs table does not exist yet (migration 040 not applied, B14)', async () => {
     delete fakeDb.tables.price_refresh_runs;
     const started = await tryStartRefreshRun(fakeClient as never, 'prices-refresh');
-    expect(started.started).toBe(true);
-    expect(started.runId).toBeNull();
+    expect(started.started).toBe(false);
+    expect(started.reason).toBe('guard-error');
+    expect(started.error).toContain('migration 040');
   });
 
   it('the refresh route skips with 200 when another run is in progress', async () => {
@@ -894,7 +895,7 @@ describe('Stage D pipeline step (refresh route)', () => {
     expect(data.steps.ebay.status).toBe('ok');
   });
 
-  it('the run ledger is still written when the table exists, and the run proceeds when it is missing', async () => {
+  it('the run ledger is still written when the table exists, and the run is SKIPPED when it is missing (B14 fail-closed)', async () => {
     const res = await refreshPOST(refreshRequest());
     expect(res.status).toBe(200);
     const rows = fakeDb.tables.price_refresh_runs!.rows;
@@ -905,12 +906,14 @@ describe('Stage D pipeline step (refresh route)', () => {
     expect(steps.refresh.status).toBe('ok');
 
     // Missing-table path (migration 040 unapplied): the guard
-    // fails open — 200, unguarded, unrecorded, never a 500.
+    // fails CLOSED (B14) — 200 + skipped + guard-error, nothing
+    // runs unguarded, never a 500.
     delete fakeDb.tables.price_refresh_runs;
     const res2 = await refreshPOST(refreshRequest('203.0.113.12'));
     expect(res2.status).toBe(200);
-    const body2 = (await res2.json()) as { data: { skipped: boolean } };
-    expect(body2.data.skipped).toBe(false);
+    const body2 = (await res2.json()) as { data: { skipped: boolean; reason: string } };
+    expect(body2.data.skipped).toBe(true);
+    expect(body2.data.reason).toBe('guard-error');
   });
 
   it('the route wires the pipeline wrapper, not pipeline ingestion', () => {

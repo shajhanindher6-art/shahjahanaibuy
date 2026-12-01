@@ -13,7 +13,8 @@
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { swrGet, cacheKey } from '@/lib/cache';
 import { logger } from '@/lib/config/logger';
-import { normalizePriceVerificationStatus } from '@/services/price-verification';
+import { expireBestBuyLinks } from '@/lib/bestbuy-terms';
+import { normalizePriceVerificationStatus, normalizePriceSource } from '@/services/price-verification';
 import type {
   Merchant,
   MerchantProduct,
@@ -32,6 +33,14 @@ export interface DealListOptions {
   limit?: number;
   /** When true, only deals whose start_at is in the future. */
   upcoming?: boolean;
+  /**
+   * Phase 5.5 Task A — when true, expired deals are returned as
+   * stored (the historical record). Default false: an active
+   * listing never serves an expired deal as a live offer. Only the
+   * deal-hotspots calendar — a historical record of deal-start
+   * events, not a live-offer surface — passes true.
+   */
+  includeExpired?: boolean;
 }
 
 export interface CouponListOptions {
@@ -131,10 +140,10 @@ function mapMerchantProduct(row: MerchantProductRow): MerchantProduct {
     priceVerificationStatus: normalizePriceVerificationStatus(
       row.price_verification_status
     ),
-    priceSource:
-      row.price_source === 'ebay-browse-api' || row.price_source === 'merchant-feed'
-        ? row.price_source
-        : 'manual-intake',
+    // Phase 4 (Audit 2, item 5): an unknown source reads as
+    // unknown (undefined → 'not recorded' in admin UI), never as
+    // a fabricated 'manual-intake'.
+    priceSource: normalizePriceSource(row.price_source),
     priceVerifiedAt: row.price_verified_at ?? null,
   };
 }
@@ -348,7 +357,43 @@ export async function getMerchantProducts(
       return [];
     }
 
-    return data.map((row) => mapMerchantProduct(row));
+    const mapped = data.map((row) => mapMerchantProduct(row));
+    // Phase 4 (security, M5): Best Buy links expire 7 days after
+    // the fetch that issued them (Best Buy terms). The expiry used
+    // to live ONLY in the merchants API route — every other
+    // consumer of this function (bundles, digest, visual search,
+    // sustainability, cheapest-store, live sessions, alternative
+    // recommender) served expired links past the terms limit.
+    // Applied here, at the single read choke point, so every
+    // surface gets fresh links only. The merchants route keeps its
+    // own expireBestBuyLinks call as a no-op safety net. A failed
+    // merchants read degrades to unexpired rows (logged) rather
+    // than failing the whole listing block.
+    try {
+      const { data: merchantRows, error: merchantError } = (await supabase
+        .from('merchants')
+        .select('id, slug')
+        .eq('active', true)
+        .is('deleted_at', null)) as unknown as {
+        data: Array<{ id: string; slug: string }> | null;
+        error: { message: string } | null;
+      };
+      if (merchantError || !merchantRows) {
+        if (merchantError) {
+          logger.warn('getMerchantProducts: merchant slug read failed, links unexpired', {
+            error: merchantError.message,
+          });
+        }
+        return mapped;
+      }
+      const slugById = new Map(merchantRows.map((m) => [m.id, m.slug]));
+      return expireBestBuyLinks(mapped, slugById);
+    } catch (err) {
+      logger.warn('getMerchantProducts: merchant slug read failed, links unexpired', {
+        error: String(err),
+      });
+      return mapped;
+    }
   } catch (err) {
     logger.error('getMerchantProducts: unexpected error', { error: String(err) });
     return [];
@@ -383,11 +428,46 @@ export async function getCachedMerchantProducts(
 // ---------------------------------------------------------------------------
 
 /**
+ * Phase 5.5 Task A — is a deal expired at `nowMs`?
+ *
+ * Boundary (decided, not guessed): `end_at == now` counts as
+ * EXPIRED — the offer's window ends at end_at, so at that exact
+ * instant it is no longer live. A deal is also expired when its
+ * end is missing, null, or unparseable: the DB column is
+ * `timestamptz NOT NULL` (migration 005), so a missing end means
+ * corrupt or legacy data, and the fail-safe direction is to never
+ * present an offer as live when its end cannot be proven.
+ * Callers use this as the in-memory fail-safe behind the DB-level
+ * `.gt('end_at', now)` filter in getDeals below.
+ */
+export function isDealExpired(
+  endAt: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!endAt) return true;
+  const endMs = new Date(endAt).getTime();
+  if (!Number.isFinite(endMs)) return true;
+  return endMs <= nowMs;
+}
+
+/**
  * Fetch active deals, optionally filtered by product ID.
+ *
+ * Phase 5.5 Task A — an active listing returns only deals whose
+ * own `end_at` is strictly after now (generic on end_at, never a
+ * hardcoded date): the DB query filters `.gt('end_at', now)` and
+ * the mapped rows pass the same rule in memory (the getCoupons
+ * pattern — the DB filter is the fast path, the in-memory filter
+ * is the fail-safe for rows whose end is missing or unparseable).
+ * Inactive listings (`active: false`) return rows as stored — they
+ * are not live offers — unless a caller passes
+ * `includeExpired: true` to read the full historical record
+ * (deal hotspots only).
  *
  * @param options.productId Filter deals to a specific product.
  * @param options.active    Filter by active flag (default: true).
  * @param options.limit     Maximum number of deals to return (default 50).
+ * @param options.includeExpired Return expired deals as stored (history only, default: false).
  */
 export async function getDeals(
   supabase: AnySupabaseClient,
@@ -395,6 +475,11 @@ export async function getDeals(
 ): Promise<Deal[]> {
   const limit = Math.min(200, Math.max(1, options.limit ?? 50));
   const active = options.active ?? true;
+  // One clock reading per call: the DB filter and the in-memory
+  // fail-safe below judge expiry against the same instant, so a
+  // deal cannot pass one and fail the other on clock skew.
+  const now = new Date();
+  const nowIso = now.toISOString();
 
   try {
     let query = supabase
@@ -415,6 +500,16 @@ export async function getDeals(
       query = query.gt('start_at', new Date().toISOString());
     }
 
+    // Active listings serve only deals that have not ended yet.
+    // Expired rows with active = true (e.g. the six demo deals
+    // after 2026-11-30T09:47:27Z) are excluded here, at the source,
+    // so no caller can serve them as live offers. The hotspots
+    // calendar opts out with includeExpired: true — it records
+    // deal-start events, not live offers.
+    if (active && !options.includeExpired) {
+      query = query.gt('end_at', nowIso);
+    }
+
     const { data, error } = await query;
 
     if (error || !data) {
@@ -422,7 +517,15 @@ export async function getDeals(
       return [];
     }
 
-    return data.map((row) => mapDeal(row as DealRow));
+    return data.map((row) => mapDeal(row as DealRow)).filter((deal) => {
+      // Defense in depth: the same expiry rule applied in memory,
+      // so a row the DB filter let through (missing/unparseable
+      // end_at, or a DB semantics drift) is still never served as
+      // a live offer. Inactive listings and includeExpired reads
+      // keep their rows as stored.
+      if (!active || options.includeExpired) return true;
+      return !isDealExpired(deal.endAt, now.getTime());
+    });
   } catch (err) {
     logger.error('getDeals: unexpected error', { error: String(err) });
     return [];
@@ -492,6 +595,15 @@ export async function getCoupons(
 /**
  * Fetch active cashback offers, optionally filtered by merchant or product.
  *
+ * Overnight B1 (H3) — an active listing returns only offers whose
+ * own `end_at` is strictly after now (generic on end_at, never a
+ * hardcoded date): the DB query filters `.gt('end_at', now)` and
+ * the mapped rows pass the same rule in memory (the getDeals /
+ * getCoupons pattern — the DB filter is the fast path, the
+ * in-memory filter is the fail-safe for rows whose end is missing
+ * or unparseable). Inactive listings (`active: false`) return rows
+ * as stored — they are not live offers.
+ *
  * @param options.merchantId Filter to a specific merchant.
  * @param options.productId  Filter to a specific product.
  * @param options.active     Filter by active flag (default: true).
@@ -503,6 +615,11 @@ export async function getCashbackOffers(
 ): Promise<CashbackOffer[]> {
   const limit = Math.min(200, Math.max(1, options.limit ?? 50));
   const active = options.active ?? true;
+  // One clock reading per call: the DB filter and the in-memory
+  // fail-safe below judge expiry against the same instant, so an
+  // offer cannot pass one and fail the other on clock skew.
+  const now = new Date();
+  const nowIso = now.toISOString();
 
   try {
     let query = supabase
@@ -520,6 +637,13 @@ export async function getCashbackOffers(
       query = query.eq('product_id', options.productId);
     }
 
+    // Active listings serve only offers that have not ended yet.
+    // Expired rows with active = true are excluded here, at the
+    // source, so no caller can serve them as live offers.
+    if (active) {
+      query = query.gt('end_at', nowIso);
+    }
+
     const { data, error } = await query;
 
     if (error || !data) {
@@ -527,7 +651,16 @@ export async function getCashbackOffers(
       return [];
     }
 
-    return data.map((row) => mapCashbackOffer(row as CashbackOfferRow));
+    return data
+      .map((row) => mapCashbackOffer(row as CashbackOfferRow))
+      .filter((offer) => {
+        // Defense in depth: the same expiry rule applied in memory,
+        // so a row the DB filter let through (missing/unparseable
+        // end_at, or a DB semantics drift) is still never served as
+        // a live offer. Inactive listings keep their rows as stored.
+        if (!active) return true;
+        return !isDealExpired(offer.endAt, now.getTime());
+      });
   } catch (err) {
     logger.error('getCashbackOffers: unexpected error', { error: String(err) });
     return [];

@@ -18,6 +18,7 @@
  *     fake count and never a broken signup.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { NextRequest } from 'next/server';
 import {
   attributeReferralSignup,
@@ -168,8 +169,7 @@ function makeFakeClient() {
       }),
     },
     from: (table: string) => new FakeQuery(table),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 vi.mock('@/lib/supabase/server', () => ({

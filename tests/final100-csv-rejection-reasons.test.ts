@@ -14,7 +14,7 @@ import { CsvProvider, mapCsvRowWithReason } from '@/services/providers/csv-provi
 describe('mapCsvRowWithReason (F-P2-52)', () => {
   it('maps a valid row to a product with no reason', () => {
     const { product, reason } = mapCsvRowWithReason(
-      { name: 'Test Laptop', price: '999', brand: 'Acme' },
+      { name: 'Test Laptop', price: '999', brand: 'Acme', currency: 'USD' },
       'unknown',
       2
     );
@@ -51,7 +51,11 @@ describe('mapCsvRowWithReason (F-P2-52)', () => {
   });
 
   it('keeps a missing price as 0 (price is optional in a CSV feed)', () => {
-    const { product, reason } = mapCsvRowWithReason({ name: 'Widget' }, 'unknown', 6);
+    const { product, reason } = mapCsvRowWithReason(
+      { name: 'Widget', currency: 'USD' },
+      'unknown',
+      6
+    );
     expect(reason).toBeNull();
     expect(product?.price).toBe(0);
   });
@@ -60,10 +64,10 @@ describe('mapCsvRowWithReason (F-P2-52)', () => {
 describe('CsvProvider.getLastLoadRejections (F-P2-52)', () => {
   it('surfaces rejections with row numbers after a load', async () => {
     const csv = [
-      'name,price,brand',
-      'Good Laptop,999,Acme',
-      ',499,Acme',
-      'Bad Price Widget,abc,Acme',
+      'name,price,brand,currency',
+      'Good Laptop,999,Acme,USD',
+      ',499,Acme,USD',
+      'Bad Price Widget,abc,Acme,USD',
       ',499',
     ].join('\n');
     const provider = new CsvProvider({ csv });
@@ -82,7 +86,7 @@ describe('CsvProvider.getLastLoadRejections (F-P2-52)', () => {
   });
 
   it('is empty when nothing is rejected', async () => {
-    const provider = new CsvProvider({ csv: 'name,price\nOnly Product,10' });
+    const provider = new CsvProvider({ csv: 'name,price,currency\nOnly Product,10,USD' });
     await provider.search({ query: '', limit: 10 });
     expect(provider.getLastLoadRejections()).toEqual([]);
   });

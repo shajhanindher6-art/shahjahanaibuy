@@ -44,7 +44,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Deal Score Breakdown Explorer — SmartBuy AI',
+  title: 'Deal Score Breakdown Explorer',
   description:
     'What is behind a product’s Deal Score? Pick a product and see the score as term-by-term numbers — drop-chance term, price term, confidence term — summing to the displayed score, from the real prediction inputs.',
   alternates: {

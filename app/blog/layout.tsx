@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Blog \u2014 SmartBuy AI',
+  title: 'Blog',
   description:
     'Shopping guides, deal explainers, and product updates \u2014 written from SmartBuy\u2019s real features and data.',
   alternates: {

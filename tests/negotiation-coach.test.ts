@@ -70,11 +70,11 @@ describe('analyzeNegotiationGap (engine, via the coach)', () => {
   it('computes the gap vs the cheapest price and the recorded low', () => {
     const gap = analyzeNegotiationGap(929, HISTORY, 899);
     expect(gap).not.toBeNull();
-    expect(gap?.currentCheapestUsd).toBe(929);
+    expect(gap?.currentCheapestComparableUsd).toBe(929);
     expect(gap?.lowestRecordedUsd).toBe(899);
     expect(gap?.averageRecordedUsd).toBe(944);
     expect(gap?.pointsUsed).toBe(4);
-    expect(gap?.gapVsCurrentUsd).toBe(-30);
+    expect(gap?.gapVsCurrentComparableUsd).toBe(-30);
     expect(gap?.belowEveryRecordedPrice).toBe(false);
     expect(gap?.alreadyMet).toBe(false);
   });
@@ -83,7 +83,7 @@ describe('analyzeNegotiationGap (engine, via the coach)', () => {
     const gap = analyzeNegotiationGap(929, HISTORY, 799);
     expect(gap?.belowEveryRecordedPrice).toBe(true);
     expect(gap?.alreadyMet).toBe(false);
-    expect(gap?.gapVsCurrentUsd).toBe(-130);
+    expect(gap?.gapVsCurrentComparableUsd).toBe(-130);
   });
 
   it('reports already-met when the target is at or above the cheapest price', () => {
@@ -100,13 +100,13 @@ describe('analyzeNegotiationGap (engine, via the coach)', () => {
     expect(gap?.averageRecordedUsd).toBeNull();
     expect(gap?.pointsUsed).toBe(0);
     expect(gap?.belowEveryRecordedPrice).toBe(false);
-    expect(gap?.gapVsCurrentUsd).toBe(-30);
+    expect(gap?.gapVsCurrentComparableUsd).toBe(-30);
   });
 
   it('works with no cheapest price (gap null, history still reported)', () => {
     const gap = analyzeNegotiationGap(null, HISTORY, 899);
-    expect(gap?.currentCheapestUsd).toBeNull();
-    expect(gap?.gapVsCurrentUsd).toBeNull();
+    expect(gap?.currentCheapestComparableUsd).toBeNull();
+    expect(gap?.gapVsCurrentComparableUsd).toBeNull();
     expect(gap?.lowestRecordedUsd).toBe(899);
   });
 

@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Shopping list optimizer — SmartBuy AI',
+  title: 'Shopping list optimizer',
   description: 'Add the products on your list and see the cheapest way to buy them all — which item from which store — from real recorded merchant prices only.',
   alternates: {
     canonical: `${appConfig.url}/tools/list-optimizer`,

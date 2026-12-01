@@ -33,7 +33,7 @@ function makeFakeClient() {
   return {
     auth: {
       getUser: async () => ({
-        data: { user: { id: 'test-user-1' } },
+        data: { user: { id: 'test-user-1', email_confirmed_at: '2026-11-27T00:00:00.000Z' } },
         error: null,
       }),
     },

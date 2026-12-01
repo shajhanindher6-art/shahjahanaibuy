@@ -275,12 +275,17 @@ describe('app/admin/users/page.tsx — read-only admin users page (G-P1-1)', () 
     expect(existsSync(join(process.cwd(), 'app/admin/users/page.tsx'))).toBe(true);
   });
 
-  it('is server-guarded (layout + its own role re-check) and reads via getAllUsers with the admin id', () => {
+  it('is server-guarded (layout + its own permissions re-check) and reads via getAllUsers with the admin id', () => {
     const page = readRepo('app/admin/users/page.tsx');
-    // Own server-side re-check — never frontend-only hiding.
-    expect(page).toContain('fetchProfileRoleName');
+    // Own server-side re-check — never frontend-only hiding, and
+    // never a bare role NAME: permissions are enforced too (B4).
+    expect(page).toContain('fetchProfileRoleWithPermissions');
+    expect(page).toContain('hasAdminPermission');
+    expect(page).not.toContain('fetchProfileRoleName');
     expect(page).toContain("redirect('/sign-in?reason=session-expired')");
-    expect(page).toContain("redirect('/dashboard')");
+    // Non-admin denial names the reason instead of a silent
+    // redirect (B13).
+    expect(page).toContain("redirect('/dashboard?reason=forbidden')");
     // Same existing data source as the API route, defense-in-depth
     // admin id passed so the service re-checks the role.
     expect(page).toContain('getAllUsers');
@@ -317,11 +322,11 @@ describe('app/admin/layout.tsx — page guard for /admin/products + /admin/inges
     );
   });
 
-  it('signed-in non-admin user → NEXT_REDIRECT to /dashboard', async () => {
+  it('signed-in non-admin user → NEXT_REDIRECT to /dashboard?reason=forbidden', async () => {
     state.user = { id: 'user-1' };
     state.profile = { roles: { name: 'user' } };
     await expect(AdminLayout({ children: 'probe' })).rejects.toThrow(
-      'NEXT_REDIRECT:/dashboard'
+      'NEXT_REDIRECT:/dashboard?reason=forbidden'
     );
   });
 
@@ -329,7 +334,7 @@ describe('app/admin/layout.tsx — page guard for /admin/products + /admin/inges
     state.user = { id: 'user-1' };
     state.profile = null;
     await expect(AdminLayout({ children: 'probe' })).rejects.toThrow(
-      'NEXT_REDIRECT:/dashboard'
+      'NEXT_REDIRECT:/dashboard?reason=forbidden'
     );
   });
 
@@ -338,7 +343,7 @@ describe('app/admin/layout.tsx — page guard for /admin/products + /admin/inges
     state.profile = { roles: { name: 'admin', permissions: ['*'] } };
     state.serviceAvailable = false;
     await expect(AdminLayout({ children: 'probe' })).rejects.toThrow(
-      'NEXT_REDIRECT:/dashboard'
+      'NEXT_REDIRECT:/dashboard?reason=forbidden'
     );
   });
 
@@ -349,5 +354,17 @@ describe('app/admin/layout.tsx — page guard for /admin/products + /admin/inges
       props: { children: unknown };
     };
     expect(element.props.children).toBe('probe');
+  });
+
+  it('admin-named role without permissions → NEXT_REDIRECT to /dashboard (B3 H-5, F-P1-61)', async () => {
+    // The old layout checked the role NAME only, so an admin-named
+    // role with no '*' / 'admin:access' permission rendered the
+    // admin shell. The layout now enforces the permissions JSONB
+    // like requireAdmin does — a bare admin name is denied.
+    state.user = { id: 'admin-1' };
+    state.profile = { roles: { name: 'admin', permissions: [] } };
+    await expect(AdminLayout({ children: 'probe' })).rejects.toThrow(
+      'NEXT_REDIRECT:/dashboard?reason=forbidden'
+    );
   });
 });

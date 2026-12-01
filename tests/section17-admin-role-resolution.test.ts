@@ -21,6 +21,7 @@
  * No DB, no network: Supabase clients are mocked.
  */
 import { describe, expect, it, vi } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -131,8 +132,7 @@ function mockSingleClient(result: { data: unknown; error: unknown }) {
   const eq = vi.fn(() => ({ single }));
   const select = vi.fn(() => ({ eq }));
   const from = vi.fn(() => ({ select }));
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { client: { from } as any, from, select, eq, single };
+  return { client: { from } as unknown as AnySupabaseClient, from, select, eq, single };
 }
 
 describe('fetchProfileRoleName', () => {
@@ -169,10 +169,36 @@ describe('getAllUsers role mapping', () => {
   function mockListClient(rows: unknown[], error: unknown = null) {
     const range = vi.fn(async () => ({ data: rows, error, count: rows.length }));
     const order = vi.fn(() => ({ range }));
-    const select = vi.fn(() => ({ order }));
-    const from = vi.fn(() => ({ select }));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { client: { from } as any, select };
+    const select = vi.fn((_cols?: string) => ({ order }));
+    // Task 12 (F6): getAllUsers re-verifies the caller via the
+    // profiles → roles join (.select(PROFILE_ROLE_SELECT).eq('id',
+    // …).single()) before listing. The assert select carries
+    // 'permissions'; the list select does not — dispatch on that,
+    // so the assert gets the admin row while the list query still
+    // goes through the `select` mock the test inspects (calls[0]
+    // stays the list query, not the assert).
+    const from = vi.fn((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: (cols: string) =>
+            String(cols).includes('permissions')
+              ? {
+                  eq: () => ({
+                    single: async () => ({
+                      data: {
+                        role_id: 'role-admin',
+                        roles: { name: 'admin', permissions: ['*'] },
+                      },
+                      error: null,
+                    }),
+                  }),
+                }
+              : select(cols),
+        };
+      }
+      return { select };
+    });
+    return { client: { from } as unknown as AnySupabaseClient, select };
   }
 
   it('resolves roles.name into a flat role string and drops the nested embed', async () => {
@@ -181,7 +207,7 @@ describe('getAllUsers role mapping', () => {
       { id: 'u-2', email: 'b@x.com', role_id: 'r2', roles: { name: 'user' } },
       { id: 'u-3', email: 'c@x.com', role_id: null, roles: null },
     ]);
-    const result = await getAllUsers(client, 1, 20);
+    const result = await getAllUsers(client, 1, 20, { adminUserId: 'admin-1' });
     expect(result.total).toBe(3);
     expect(result.users[0].role).toBe('admin');
     expect(result.users[1].role).toBe('user');
@@ -193,7 +219,7 @@ describe('getAllUsers role mapping', () => {
 
   it('returns an empty list on query error', async () => {
     const { client } = mockListClient([], { message: 'boom' });
-    const result = await getAllUsers(client, 1, 20);
+    const result = await getAllUsers(client, 1, 20, { adminUserId: 'admin-1' });
     expect(result).toEqual({ users: [], total: 0, page: 1, pageSize: 20 });
   });
 });
@@ -213,7 +239,12 @@ describe('item 7 file assertions', () => {
       expect(read(rel)).not.toContain(".select('role')");
     }
     expect(read('lib/api/middleware.ts')).toContain('PROFILE_ROLE_SELECT');
-    expect(read('app/admin/layout.tsx')).toContain('fetchProfileRoleName');
+    // Overnight B3 (H-5): the admin layout resolves the role AND
+    // enforces the permissions JSONB — fetchProfileRoleWithPermissions
+    // + hasAdminPermission, not the name-only fetchProfileRoleName
+    // (an admin-named role without '*' / 'admin:access' is denied).
+    expect(read('app/admin/layout.tsx')).toContain('fetchProfileRoleWithPermissions');
+    expect(read('app/admin/layout.tsx')).toContain('hasAdminPermission');
     expect(read('app/owner/layout.tsx')).toContain('fetchProfileRoleName');
     expect(read('services/admin.ts')).toContain('roles ( name )');
   });

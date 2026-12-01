@@ -34,7 +34,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'API Quota & Tier Calculator — SmartBuy AI',
+  title: 'API Quota & Tier Calculator',
   description:
     'How many API calls a day do you expect? This calculator names the SmartBuy API tier you need, the headroom on it, and the next tier up — with planned prices labelled honestly, never as purchasable.',
   alternates: {

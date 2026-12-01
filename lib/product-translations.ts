@@ -26,43 +26,30 @@
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
+import { isSafePublicUrl } from '@/lib/ssrf-guard';
 import { SUPPORTED_LANGUAGES, type Language } from '@/lib/region';
+// Cycle 7: the pure labels/types live in the client-safe module
+// (lib/product-translations-client.ts) — the product detail client
+// imports them from there, because this file pulls in the SSRF
+// guard (node:dns/promises + node:net), which cannot be bundled
+// for the client. Re-exported here so server importers keep
+// working unchanged.
+import type {
+  ProductTranslation,
+  TranslationField,
+  TranslationSource,
+} from './product-translations-client';
 
-export type TranslationField = 'name' | 'description';
-
-export type TranslationSource = 'professional' | 'community-verified' | 'auto';
-
-export interface ProductTranslation {
-  productId: string;
-  language: Language;
-  field: TranslationField;
-  text: string;
-  source: TranslationSource;
-}
-
-/** Languages a description can be translated into (English is the source). */
-export const TRANSLATABLE_LANGUAGES: Language[] = SUPPORTED_LANGUAGES.filter(
-  (code) => code !== 'en'
-);
-
-export function isTranslatableLanguage(value: string): value is Language {
-  return (TRANSLATABLE_LANGUAGES as string[]).includes(value);
-}
-
-/**
- * UI label for a translation's source. Machine output is always
- * called out as auto-translated — never "verified" or "perfect".
- */
-export function translationSourceLabel(source: TranslationSource): string {
-  switch (source) {
-    case 'professional':
-      return 'Professionally translated';
-    case 'community-verified':
-      return 'Community translation, verified by SmartBuy';
-    case 'auto':
-      return 'Auto-translated — may contain errors';
-  }
-}
+export {
+  TRANSLATABLE_LANGUAGES,
+  isTranslatableLanguage,
+  translationSourceLabel,
+} from './product-translations-client';
+export type {
+  TranslationField,
+  TranslationSource,
+  ProductTranslation,
+} from './product-translations-client';
 
 function sanitizeLanguage(value: unknown): Language | null {
   if (typeof value !== 'string') return null;
@@ -207,6 +194,14 @@ export function getTranslationProvider(): TranslationProvider | null {
   return {
     async translate(text: string, target: Language) {
       try {
+        // M-134: the endpoint is owner-configured, but a mistyped
+        // value must still fail closed — never POST an API key to a
+        // private/loopback address (e.g. a cloud metadata URL).
+        // The guard logs nothing about the endpoint itself.
+        if (!(await isSafePublicUrl(config.endpoint))) {
+          logger.warn('translate: provider endpoint failed the SSRF guard');
+          return null;
+        }
         const res = await fetch(config.endpoint, {
           method: 'POST',
           headers: {

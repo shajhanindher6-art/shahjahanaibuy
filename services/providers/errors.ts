@@ -16,7 +16,8 @@ export type ProviderErrorCode =
   | 'PROVIDER_NOT_CONFIGURED'
   | 'PROVIDER_FETCH_FAILED'
   | 'PROVIDER_BUDGET_EXHAUSTED'
-  | 'PROVIDER_CIRCUIT_OPEN';
+  | 'PROVIDER_CIRCUIT_OPEN'
+  | 'PROVIDER_RATE_LIMITED';
 
 /** Base class: every provider error carries its code + provider key. */
 export class ProviderError extends Error {
@@ -84,15 +85,30 @@ export class ProviderCircuitOpenError extends ProviderError {
   }
 }
 
+/**
+ * Phase 2 — the provider rate-limited the call (HTTP 429, or
+ * Best Buy's over-limit 403). Never retried: retrying a limit
+ * that is already hit burns further calls against it. The
+ * refresh chain treats this as "back off until the next run",
+ * not as a failure to hammer through.
+ */
+export class ProviderRateLimitedError extends ProviderError {
+  constructor(providerKey: string, reason: string) {
+    super('PROVIDER_RATE_LIMITED', providerKey, reason);
+    this.name = 'ProviderRateLimitedError';
+  }
+}
+
 export function isProviderError(error: unknown): error is ProviderError {
   return error instanceof ProviderError;
 }
 
-/** True for errors that must never be retried (config + budget + breaker). */
+/** True for errors that must never be retried (config + budget + breaker + rate limit). */
 export function isNonRetryableProviderError(error: unknown): boolean {
   return (
     error instanceof ProviderNotConfiguredError ||
     error instanceof ProviderBudgetExhaustedError ||
-    error instanceof ProviderCircuitOpenError
+    error instanceof ProviderCircuitOpenError ||
+    error instanceof ProviderRateLimitedError
   );
 }

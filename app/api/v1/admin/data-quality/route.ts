@@ -8,6 +8,12 @@
  * / review coverage, and the average data-quality score. The
  * payload is fail-safe — a missing migration 045 or an unreadable
  * table is reported in `notes`, never as a measured zero.
+ *
+ * Cycle 4 (M-97): `?include=dead-links` additionally runs the
+ * affiliate-link checker (live HEAD checks over merchant_products
+ * URLs, SSRF-guarded) and reports dead links in
+ * `deadAffiliateLinks`. It is off by default — the checks are
+ * slow and the page load must not wait on live merchant probes.
  */
 
 import type { NextRequest } from 'next/server';
@@ -38,7 +44,13 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const summary = await getAdminDataQualitySummary(service, { adminUserId: auth.userId });
+    // Cycle 4 (M-97) — opt-in dead-link check (?include=dead-links).
+    const includeDeadLinks =
+      request.nextUrl.searchParams.get('include') === 'dead-links';
+    const summary = await getAdminDataQualitySummary(service, {
+      adminUserId: auth.userId,
+      includeDeadLinks,
+    });
     return apiSuccess(summary);
   } catch (err) {
     logApiError(err, { request, route: 'admin.data-quality', status: 500 });

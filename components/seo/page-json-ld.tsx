@@ -24,6 +24,7 @@
  */
 
 import { appConfig } from '@/lib/config/app';
+import { useNonce } from '@/components/csp-nonce-context';
 import {
   buildBreadcrumbJsonLd,
   buildItemListJsonLd,
@@ -47,6 +48,10 @@ interface PageJsonLdProps {
 }
 
 export function PageJsonLd({ name, description, path, crumbs, items }: PageJsonLdProps) {
+  // M-105: the per-request CSP nonce, from the root layout via
+  // NonceProvider — this one edit covers every PageJsonLd call site
+  // (~44 pages) in one place.
+  const nonce = useNonce();
   const schemas: Array<Record<string, unknown>> = [
     buildWebPageJsonLd(appConfig.url, { name, description, path }),
   ];
@@ -59,6 +64,7 @@ export function PageJsonLd({ name, description, path, crumbs, items }: PageJsonL
   return (
     <script
       type="application/ld+json"
+      nonce={nonce ?? undefined}
       dangerouslySetInnerHTML={{ __html: toJsonLdGraph(...schemas) }}
     />
   );

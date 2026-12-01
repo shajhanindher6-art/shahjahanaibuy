@@ -9,8 +9,11 @@
  *   1. Recorded saving % (compare-at vs price) — a real discount
  *      beats no discount. Null saving (no compare-at price) ranks
  *      below any real saving, never as 0% pretending to be measured.
- *   2. Lowest recorded price, ascending — among equal savings, the
- *      cheaper product is the better value.
+ *   2. Lowest FX-estimated USD comparison, ascending — among equal
+ *      savings, the cheaper product is the better value. The
+ *      comparison key is the estimate ("≈", see
+ *      lib/cheapest-price.ts): raw prices in different currencies
+ *      are NEVER compared.
  *   3. Match score, descending — among equal value, the closer
  *      match wins.
  *   4. Slug — deterministic tiebreak.
@@ -24,8 +27,16 @@
 
 export interface SimilarValueCandidate {
   slug: string;
-  /** Lowest recorded in-stock merchant price, or null when unpriced. */
-  price: number | null;
+  /**
+   * H-06 Task 2 — FX-estimated USD comparison ("≈", the minimum
+   * `estimatedUsd` across the product's per-currency cheapest
+   * entries), or null when no estimate exists (suppressed / no
+   * in-stock listing). This is the ONLY cross-currency comparable
+   * key; it is an approximate comparison, never a retailer price.
+   * The per-currency original prices live on the caller's
+   * `cheapestByCurrency`, not here.
+   */
+  priceEstimateUsd: number | null;
   /** Merchant-basis saving %, or null when no compare-at price exists. */
   savingPct: number | null;
   /** Real similarity 0–100 (see similarityScore) — never a completeness count. */
@@ -36,8 +47,10 @@ export interface SimilarValueCandidate {
  * Sections 21–25, Stage H (H-P2-7) — a REAL similarity score for
  * "similar products", 0–100, from the things that actually make two
  * products similar: same brand +40, same category +30, price within
- * 20% of the anchor +30 (0 when either price is unknown — an
- * unknown price is not evidence of closeness). Deterministic, no
+ * 20% of the anchor +30 (0 when either estimate is unknown — an
+ * unknown estimate is not evidence of closeness). The comparison
+ * is on FX-estimated USD ("≈"), never on raw prices across
+ * currencies. Deterministic, no
  * randomness, no invented data. This replaces the old
  * `confidence_score` (a field-presence completeness count, floored
  * at 50) that was presented as a match score.
@@ -45,10 +58,12 @@ export interface SimilarValueCandidate {
 export function similarityScore(input: {
   anchorBrand: string | null | undefined;
   anchorCategory: string | null | undefined;
-  anchorPrice: number | null | undefined;
+  /** FX-estimated USD comparison ("≈") for the anchor, or null. */
+  anchorPriceEstimateUsd: number | null | undefined;
   brand: string | null | undefined;
   category: string | null | undefined;
-  price: number | null | undefined;
+  /** FX-estimated USD comparison ("≈") for the candidate, or null. */
+  priceEstimateUsd: number | null | undefined;
 }): number {
   const sameText = (a: string | null | undefined, b: string | null | undefined): boolean =>
     typeof a === 'string' &&
@@ -58,8 +73,8 @@ export function similarityScore(input: {
   let score = 0;
   if (sameText(input.anchorBrand, input.brand)) score += 40;
   if (sameText(input.anchorCategory, input.category)) score += 30;
-  const anchor = input.anchorPrice;
-  const price = input.price;
+  const anchor = input.anchorPriceEstimateUsd;
+  const price = input.priceEstimateUsd;
   if (
     typeof anchor === 'number' &&
     Number.isFinite(anchor) &&
@@ -76,17 +91,21 @@ export function similarityScore(input: {
 
 export function rankSimilarByValue<T extends SimilarValueCandidate>(items: T[]): T[] {
   return [...items].sort((a, b) => {
-    // Unpriced last — no price, no value claim.
-    const aPriced = a.price !== null && Number.isFinite(a.price);
-    const bPriced = b.price !== null && Number.isFinite(b.price);
+    // Unpriced last — no estimate, no value claim.
+    const aPriced = a.priceEstimateUsd !== null && Number.isFinite(a.priceEstimateUsd);
+    const bPriced = b.priceEstimateUsd !== null && Number.isFinite(b.priceEstimateUsd);
     if (aPriced !== bPriced) return aPriced ? -1 : 1;
     // Real saving first; null saving below any real saving.
     const aSaving = a.savingPct ?? -1;
     const bSaving = b.savingPct ?? -1;
     if (bSaving !== aSaving) return bSaving - aSaving;
-    // Cheaper first among equal savings.
-    if (aPriced && bPriced && (a.price as number) !== (b.price as number)) {
-      return (a.price as number) - (b.price as number);
+    // Cheaper first among equal savings (FX-estimated USD only).
+    if (
+      aPriced &&
+      bPriced &&
+      (a.priceEstimateUsd as number) !== (b.priceEstimateUsd as number)
+    ) {
+      return (a.priceEstimateUsd as number) - (b.priceEstimateUsd as number);
     }
     // Closer match first, then slug for determinism.
     if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;

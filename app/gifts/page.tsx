@@ -282,7 +282,7 @@ export default function GiftsPage() {
                           className="text-sm text-blue-600 underline"
                           href={s.searchUrl}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="nofollow sponsored noopener noreferrer"
                           onClick={() =>
                             trackAffiliateClick({
                               productSlug: pick.slug,

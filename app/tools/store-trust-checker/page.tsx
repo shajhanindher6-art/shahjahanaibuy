@@ -40,16 +40,16 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Store Trust Checker — SmartBuy AI',
+  title: 'Store Trust Checker',
   description:
-    'Pick any of the 84 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
+    'Pick any of the 85 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
   alternates: {
     canonical: `${appConfig.url}/tools/store-trust-checker`,
   },
   openGraph: {
     title: 'Store Trust Checker — SmartBuy AI',
     description:
-      'Pick any of the 84 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
+      'Pick any of the 85 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
     url: `${appConfig.url}/tools/store-trust-checker`,
     type: 'website',
   },
@@ -57,7 +57,7 @@ export const metadata: Metadata = {
     card: 'summary',
     title: 'Store Trust Checker — SmartBuy AI',
     description:
-      'Pick any of the 84 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
+      'Pick any of the 85 stores and see its trust grade (A–D) with recorded evidence — or an honest "Not enough data" listing the policy facts still missing.',
   },
 };
 
@@ -103,7 +103,7 @@ export default async function StoreTrustCheckerPage({
       {/* Section 16, item 17: page-level JSON-LD (WebPage + BreadcrumbList). */}
       <PageJsonLd
         name="Store Trust Checker"
-        description="Pick any of the 84 stores and see its trust grade (A–D) with recorded evidence — or an honest &quot;Not enough data&quot; listing the policy facts still missing."
+        description="Pick any of the 85 stores and see its trust grade (A–D) with recorded evidence — or an honest &quot;Not enough data&quot; listing the policy facts still missing."
         path="/tools/store-trust-checker"
         crumbs={[ { name: "Home", path: "/" }, { name: "AI tools", path: "/tools" }, { name: "Store Trust Checker" } ]}
       />
@@ -153,7 +153,8 @@ export default async function StoreTrustCheckerPage({
                 {store.name} ({store.countryCode})
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                <Link href={store.websiteUrl} className="underline-offset-4 hover:underline">
+                <Link href={store.websiteUrl}
+                  rel="nofollow sponsored" className="underline-offset-4 hover:underline">
                   {store.websiteUrl}
                 </Link>
               </p>
@@ -214,7 +215,7 @@ export default async function StoreTrustCheckerPage({
               <EmptyState
                 eyebrow="Unknown store"
                 title="That store is not in the directory"
-                description="Pick a store from the list — the directory holds 84 stores, and only those can be checked."
+                description="Pick a store from the list — the directory holds 85 stores, and only those can be checked."
               />
             </div>
           )}

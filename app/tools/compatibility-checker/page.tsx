@@ -32,6 +32,12 @@ import { ShareButtons } from '@/components/products/share-buttons';
 import { appConfig } from '@/lib/config/app';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { getLowestMerchantPrices } from '@/services/products';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  formatUsdAmount,
+  lowestEstimatedUsd,
+} from '@/lib/cheapest-price';
 import { getCachedProducts, parseAndValidateToolParams } from '@/services/tool-integration';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 import {
@@ -44,7 +50,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Accessory Compatibility Checker — SmartBuy AI',
+  title: 'AI Accessory Compatibility Checker',
   description:
     'Will this accessory work with your device? Pick a device and an accessory from the catalog for an honest verdict — verify before buying.',
   alternates: {
@@ -64,6 +70,28 @@ export const metadata: Metadata = {
       'Will this accessory work with your device? Pick a device and an accessory from the catalog for an honest verdict — verify before buying.',
   },
 };
+
+/**
+ * H-06 Task 2 — compact one-line price for the verdict cards: the
+ * first per-currency original (lowest FX estimate first) with its
+ * currency, "currency not recorded" when assumed, plus the FX
+ * estimate ("≈ $…") when one exists; "+N more" when the product
+ * is priced in more than one currency. Never a bare "$".
+ */
+function formatCheapestShort(
+  entries: CompatibilityProductInput['cheapestByCurrency']
+): string {
+  const first = entries[0];
+  if (!first) return 'Price not recorded';
+  const original = formatAmountInCurrency(first.price, first.currencyCode);
+  const assumed = first.currencyAssumed ? ` (${CURRENCY_NOT_RECORDED_LABEL})` : '';
+  const more = entries.length > 1 ? ` +${entries.length - 1} more` : '';
+  const estimate =
+    first.estimatedUsd !== null && first.fxApproximate
+      ? ` · ≈ ${formatUsdAmount(first.estimatedUsd)}`
+      : '';
+  return `${original}${assumed}${more}${estimate}`;
+}
 
 interface CompatibilityCheckerPageProps {
   // Canonical cross-tool arrival (?product=): validated against
@@ -89,15 +117,21 @@ export default async function CompatibilityCheckerPage({
     products.map((p) => p.id)
   );
   const options: Array<CompatibilityProductInput & { dataFreshness: string }> =
-    products.map((product) => ({
-      id: product.id,
-      slug: product.slug,
-      name: product.name,
-      brand: product.brand,
-      category: product.category,
-      priceUsd: lowest.get(product.id)?.price ?? null,
-      dataFreshness: product.dataFreshness,
-    }));
+    products.map((product) => {
+      const productLowest = lowest.get(product.id);
+      return {
+        id: product.id,
+        slug: product.slug,
+        name: product.name,
+        brand: product.brand,
+        category: product.category,
+        // H-06 Task 2 — FX estimate ("≈") for display; the
+        // per-currency originals ride along for honest rendering.
+        priceEstimateUsd: lowestEstimatedUsd(productLowest),
+        cheapestByCurrency: productLowest?.cheapestByCurrency ?? [],
+        dataFreshness: product.dataFreshness,
+      };
+    });
 
   const device = deviceSlug ? options.find((p) => p.slug === deviceSlug) ?? null : null;
   const accessory = accessorySlug
@@ -268,8 +302,8 @@ export default async function CompatibilityCheckerPage({
                       {result.check.device.category
                         ? ` · ${result.check.device.category}`
                         : ''}
-                      {result.check.device.priceUsd !== null
-                        ? ` · $${result.check.device.priceUsd.toFixed(2)}`
+                      {result.check.device.cheapestByCurrency.length > 0
+                        ? ` · ${formatCheapestShort(result.check.device.cheapestByCurrency)}`
                         : ' · Price not recorded'}
                     </dd>
                   </div>
@@ -288,8 +322,8 @@ export default async function CompatibilityCheckerPage({
                       {result.check.accessory.category
                         ? ` · ${result.check.accessory.category}`
                         : ''}
-                      {result.check.accessory.priceUsd !== null
-                        ? ` · $${result.check.accessory.priceUsd.toFixed(2)}`
+                      {result.check.accessory.cheapestByCurrency.length > 0
+                        ? ` · ${formatCheapestShort(result.check.accessory.cheapestByCurrency)}`
                         : ' · Price not recorded'}
                     </dd>
                   </div>

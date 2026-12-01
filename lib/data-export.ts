@@ -41,6 +41,16 @@ export interface UserDataExport {
      */
     productViews: ExportSection<Record<string, unknown>>;
     userPreferences: ExportSection<Record<string, unknown>>;
+    /**
+     * N-L-01 (Brief 1) — billing sections: the user's own
+     * subscription row (migration 009) and payment history
+     * (migration 012, via getBillingHistory). Optional: older
+     * documents — and any caller that builds only the original 10
+     * sections — omit them; the helpers below tolerate missing
+     * sections. No secrets: plan/status + invoice records only.
+     */
+    subscriptions?: ExportSection<Record<string, unknown>>;
+    billingHistory?: ExportSection<Record<string, unknown>>;
   };
 }
 
@@ -55,13 +65,15 @@ export function buildExportSection<T>(rows: T[] | null | undefined): ExportSecti
 
 /** Total rows across every section — the one number the UI shows. */
 export function exportTotalRows(doc: UserDataExport): number {
-  return Object.values(doc.sections).reduce((sum, s) => sum + s.count, 0);
+  // Optional sections (subscriptions, billingHistory) may be
+  // absent — a missing section contributes 0, never a crash.
+  return Object.values(doc.sections).reduce((sum, s) => sum + (s?.count ?? 0), 0);
 }
 
 /** Section names that actually contain rows (for the summary line). */
 export function exportNonEmptySections(doc: UserDataExport): string[] {
   return (Object.keys(doc.sections) as Array<keyof UserDataExport['sections']>).filter(
-    (key) => doc.sections[key].count > 0
+    (key) => (doc.sections[key]?.count ?? 0) > 0
   );
 }
 

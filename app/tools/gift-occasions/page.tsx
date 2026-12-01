@@ -41,7 +41,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Gift Occasion Planner — SmartBuy AI',
+  title: 'Gift Occasion Planner',
   description:
     'Plan upcoming gift occasions with dates and budgets — a dated plan with lead time and one priced catalog pick per occasion. Shown on this page only; no reminders are sent.',
   alternates: {

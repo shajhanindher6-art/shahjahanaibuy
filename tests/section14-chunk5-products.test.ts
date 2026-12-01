@@ -120,11 +120,16 @@ function applyOps(rows: Row[], ops: Op[]): Row[] {
     if (op.kind === 'in') out = out.filter((r) => op.values.includes(r[op.col]));
     // 'or' (search) is a no-op in this fake: sort tests use no search.
   }
-  const order = ops.find((o) => o.kind === 'order') as
-    | { kind: 'order'; col: string; ascending: boolean }
-    | undefined;
-  if (order) {
-    out = [...out].sort((a, b) => {
+  // PostgREST applies every ORDER BY key in sequence (later keys
+  // break ties); the fake used to apply only the first, which was
+  // invisible until H-06 Task 1 made getLowestMerchantPrices rely
+  // on the price ordering (product_id, then price) for its
+  // per-currency minimum.
+  const orders = ops.filter(
+    (o): o is { kind: 'order'; col: string; ascending: boolean } => o.kind === 'order'
+  );
+  if (orders.length > 0) {
+    const compareFor = (order: { col: string; ascending: boolean }) => (a: Row, b: Row) => {
       const av = a[order.col];
       const bv = b[order.col];
       if (av === bv) return 0;
@@ -139,6 +144,13 @@ function applyOps(rows: Row[], ops: Op[]): Row[] {
             ? -1
             : 1;
       return order.ascending ? cmp : -cmp;
+    };
+    out = [...out].sort((a, b) => {
+      for (const order of orders) {
+        const cmp = compareFor(order)(a, b);
+        if (cmp !== 0) return cmp;
+      }
+      return 0;
     });
   }
   for (const op of ops) {
@@ -296,24 +308,39 @@ describe('getLowestMerchantPrices', () => {
     // no compare_at_price, so both are null (not omitted).
     // Section 17, Stage C item 14: it also carries the cheapest
     // row's verification — these fixture rows carry none, so
-    // unverified / manual-intake / null (not omitted).
-    expect(prices.get('1')).toEqual({
-      price: 999,
-      merchantCount: 2,
+    // unverified / undefined / null (not omitted). Phase 4 (G1):
+    // an unknown source is now reported as unknown (undefined),
+    // never fabricated as 'manual-intake'.
+    // H-06 Task 1: one entry per currency — these rows carry no
+    // currency_id, so each product has a single assumed-USD entry
+    // ('USD' is the documented assumption, not a recorded
+    // currency); the estimate is the price itself (identity, no FX
+    // rate consumed) and is marked approximate BECAUSE the
+    // currency is assumed.
+    const assumedUsdEntry = (price: number, merchantId: string, merchantCount: number) => ({
+      currencyCode: 'USD',
+      currencyAssumed: true,
+      unknownCurrencyId: false,
+      price,
+      merchantId,
+      merchantCount,
       compareAtPrice: null,
       discountPercent: null,
       priceVerificationStatus: 'unverified',
-      priceSource: 'manual-intake',
+      priceSource: undefined,
       priceVerifiedAt: null,
+      estimatedUsd: price,
+      fxSource: null,
+      fxFetchedAt: null,
+      fxApproximate: true,
+    });
+    expect(prices.get('1')).toEqual({
+      cheapestByCurrency: [assumedUsdEntry(999, 'm-amazon', 2)],
+      merchantCount: 2,
     });
     expect(prices.get('2')).toEqual({
-      price: 1199,
+      cheapestByCurrency: [assumedUsdEntry(1199, 'm-amazon', 1)],
       merchantCount: 1,
-      compareAtPrice: null,
-      discountPercent: null,
-      priceVerificationStatus: 'unverified',
-      priceSource: 'manual-intake',
-      priceVerifiedAt: null,
     });
     expect(prices.has('3')).toBe(false);
   });

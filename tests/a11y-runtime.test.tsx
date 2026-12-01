@@ -291,11 +291,14 @@ describe('runtime accessibility (axe-core)', () => {
   });
 
   it('tool page: CurrencyConverterPage (?amount=100 USD->PKR) has no axe violations', async () => {
-    const { container } = render(
-      withRegion(
-        <CurrencyConverterPage searchParams={{ amount: '100', from: 'USD', to: 'PKR' }} />
-      )
-    );
+    // Cycle 4 (M-59) made the page async (await getFxRates): an
+    // async server component must be awaited and its returned JSX
+    // rendered — rendering it as <CurrencyConverterPage /> yields a
+    // Promise child, which React rejects.
+    const ui = await CurrencyConverterPage({
+      searchParams: { amount: '100', from: 'USD', to: 'PKR' },
+    });
+    const { container } = render(withRegion(ui));
     await expectNoAxeViolations(container, 'CurrencyConverterPage');
   });
 

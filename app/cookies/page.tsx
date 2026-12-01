@@ -5,7 +5,7 @@ import { LocalizedHeading } from '@/components/i18n/localized-heading';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Cookie Policy — SmartBuy AI',
+  title: 'Cookie Policy',
   description:
     'Which cookies SmartBuy AI actually uses — region, language, consent, and sign-in session — and what is stored on your device instead.',
   alternates: {

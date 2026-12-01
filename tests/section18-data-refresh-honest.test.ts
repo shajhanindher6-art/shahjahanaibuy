@@ -13,15 +13,16 @@
  *
  * With no provider configured, processProductFetch returns
  * { success: false, processed: 0, errors: ['No available provider
- * for product.fetch'] } without touching the DB. In the test env
- * the Mock provider IS registered (it is only unregistered in
- * production) and getForRetailer falls back to the preferred
- * provider, so the route-level no-provider path is unreachable
- * here — the route test asserts the 'completed' inline outcome,
- * and the failure path of getJobResult is covered at the queue
- * level below (a job type with no processor).
+ * for product.fetch'] } without touching the DB. The Mock provider
+ * is registered only when MOCK_PROVIDER_ENABLED === 'true' (Phase 4,
+ * Audit 3 — explicit opt-in, no longer any non-production env), so
+ * this test stubs the flag: the route-level behaviour under test is
+ * the honest outcome reporting (200 'completed' vs 202 'queued'),
+ * and the mock is the stand-in provider that lets the job complete.
+ * The failure path of getJobResult is covered at the queue level
+ * below (a job type with no processor).
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 vi.mock('@/lib/api/middleware', () => ({
@@ -34,6 +35,19 @@ vi.mock('@/lib/api/middleware', () => ({
 import { POST } from '@/app/api/v1/data/refresh/route';
 
 describe('data/refresh honest outcome (item 41)', () => {
+  // Phase 4 (Audit 3): the Mock provider is explicit opt-in
+  // (MOCK_PROVIDER_ENABLED=true) — without the flag the registry is
+  // empty in this test env, the job fails with 'No available provider',
+  // and this route test would pin the no-provider path instead of the
+  // honest-outcome path it exists for. The flag is read lazily at
+  // getProviderRegistry() call time, so stubbing it here (before the
+  // first POST) registers the mock for this file only.
+  beforeEach(() => {
+    vi.stubEnv('MOCK_PROVIDER_ENABLED', 'true');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
   it('returns the real inline outcome (200 completed), not "queued"', async () => {
     const req = new NextRequest('http://localhost/api/v1/data/refresh', {
       method: 'POST',

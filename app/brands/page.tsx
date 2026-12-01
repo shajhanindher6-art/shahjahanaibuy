@@ -18,7 +18,8 @@
 
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '@/lib/config/env';
 import { appConfig } from '@/lib/config/app';
@@ -35,11 +36,29 @@ import { isSupportedLanguage, type Language } from '@/lib/region';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Browse by brand — SmartBuy AI',
+  title: 'Browse by brand',
   description:
     'Every brand in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
   alternates: {
     canonical: `${appConfig.url}/brands`,
+  },
+  // SEO Batch 3 (F2): page-level OG + twitter, mirroring
+  // app/categories/page.tsx. Without this the page inherited the
+  // root layout OG (homepage title + URL), matching neither its
+  // own title ('Browse by brand') nor its canonical (/brands).
+  openGraph: {
+    title: 'Browse by brand — SmartBuy AI',
+    description:
+      'Every brand in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
+    url: `${appConfig.url}/brands`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Browse by brand — SmartBuy AI',
+    description:
+      'Every brand in the SmartBuy AI catalog — pick one to see its products and compare prices across retailers.',
   },
 };
 
@@ -84,10 +103,17 @@ async function getBrands(): Promise<Array<{ name: string; slug: string; count: n
  */
 function pageLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default async function BrandsIndexPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const language = pageLanguage();
   const brands = await getBrands();
 
@@ -135,6 +161,7 @@ export default async function BrandsIndexPage() {
                   listing URLs on this page. */}
               <script
                 type="application/ld+json"
+                nonce={nonce ?? undefined}
                 dangerouslySetInnerHTML={{
                   __html: toJsonLd(
                     buildItemListJsonLd(

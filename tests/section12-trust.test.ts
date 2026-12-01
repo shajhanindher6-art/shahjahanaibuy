@@ -14,7 +14,7 @@
  * the totals move with the JSON and never go stale on this page.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getConfiguredAmazonLocales } from '@/services/affiliate-geo';
@@ -24,7 +24,7 @@ import {
   resolveTaxonomyPage,
   type TaxonomyProduct,
 } from '@/lib/brand-category-seo';
-import { DICTIONARIES, tFor, type DictKey } from '@/lib/i18n';
+import { getDictionary, loadAllLocales, tFor, type DictKey } from '@/lib/i18n';
 import { SUPPORTED_LANGUAGES } from '@/lib/region';
 
 function readSource(rel: string): string {
@@ -135,7 +135,7 @@ describe('press — refreshed counts, relative dates, qualified languages', () =
   });
 
   it('qualifies "20 languages" honestly', () => {
-    expect(text).toMatch(/167 interface strings translated/);
+    expect(text).toMatch(/168 interface strings translated/);
     expect(text).toMatch(/machine-translated/);
     expect(text).toMatch(/stays English/);
     expect(text).not.toContain('20 (English, Urdu, German');
@@ -264,11 +264,15 @@ describe('brands / categories index — data resolves to real listing pages', ()
 });
 
 describe('i18n — the 5 new nav keys exist in all 20 languages', () => {
+  // Phase 5.5 Task C: dictionaries are lazy now — load all 20 once
+  // before asserting (same keys, same values, loaded on demand).
+  beforeAll(async () => { await loadAllLocales(); });
+
   it('defines navTools / navSearch / navDeals / navCompare / navBrands everywhere', () => {
     expect(SUPPORTED_LANGUAGES).toHaveLength(20);
     for (const lang of SUPPORTED_LANGUAGES) {
       for (const key of NEW_NAV_KEYS) {
-        const value = DICTIONARIES[lang][key];
+        const value = getDictionary(lang)[key];
         expect(typeof value, `${lang}.${key}`).toBe('string');
         expect(value.length, `${lang}.${key}`).toBeGreaterThan(0);
       }

@@ -10,11 +10,25 @@ import { buildFaqJsonLd, toJsonLd } from '@/lib/json-ld';
 import { FAQS } from '../help/faqs';
 
 export const metadata: Metadata = {
-  title: 'Frequently Asked Questions — SmartBuy AI',
+  title: 'Frequently Asked Questions',
   description:
     'SmartBuy AI frequently asked questions: price alerts, Premium, accounts, coupons, Deal Score, live prices, and reviews.',
   alternates: {
     canonical: `${appConfig.url}/faq`,
+  },
+  openGraph: {
+    title: 'Frequently Asked Questions — SmartBuy AI',
+    description:
+      'SmartBuy AI frequently asked questions: price alerts, Premium, accounts, coupons, Deal Score, live prices, and reviews.',
+    url: `${appConfig.url}/faq`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Frequently Asked Questions — SmartBuy AI',
+    description:
+      'SmartBuy AI frequently asked questions: price alerts, Premium, accounts, coupons, Deal Score, live prices, and reviews.',
   },
 };
 

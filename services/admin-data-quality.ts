@@ -22,7 +22,7 @@
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
-import { assertAdminServiceAccess } from '@/lib/admin-role';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 import { getFreshnessStatus } from '@/lib/price-freshness';
 import {
   computeProductQualityScore,
@@ -54,6 +54,10 @@ import {
   getDashboardMerchantReliability,
   type DashboardMerchantReliabilityRow,
 } from './canonical-merchant-reliability';
+import {
+  checkAffiliateLinks,
+  type AffiliateLinkCheckSummary,
+} from './affiliate-link-checker';
 
 export interface AdminDataQualitySummary {
   productsTotal: number;
@@ -167,6 +171,17 @@ export interface AdminDataQualitySummary {
   }>;
   /** Count of suspiciousPriceFlags — the review-queue size. */
   suspiciousPriceFlagCount: number;
+  /**
+   * Cycle 4 (M-97) — dead affiliate links, populated ONLY when
+   * opts.includeDeadLinks is set (live HEAD checks are slow, so
+   * the page load and the default API call do NOT run them).
+   * Null otherwise ("not checked"), never an invented empty
+   * result. The admin panel requests it on demand
+   * (?include=dead-links) and the checker script
+   * (scripts/check-affiliate-links.ts) runs the same check on a
+   * schedule the owner chooses.
+   */
+  deadAffiliateLinks: AffiliateLinkCheckSummary | null;
   /** Plain-language notes about what could not be measured. */
   notes: string[];
 }
@@ -196,6 +211,7 @@ const EMPTY_SUMMARY: AdminDataQualitySummary = {
   lastSuccessfulUpdateColumnMissing: false,
   suspiciousPriceFlags: [],
   suspiciousPriceFlagCount: 0,
+  deadAffiliateLinks: null,
   notes: [],
 };
 
@@ -205,15 +221,14 @@ function isUndefinedColumnError(error: unknown): boolean {
 
 export async function getAdminDataQualitySummary(
   supabase: AnySupabaseClient,
-  opts: { adminUserId?: string } = {}
+  opts: AdminServiceOptions & { includeDeadLinks?: boolean }
 ): Promise<AdminDataQualitySummary> {
   // Sections 21–25, Stage G, G-P1-4 — defense-in-depth role
-  // re-check (see lib/admin-role.ts). Optional ONLY so existing
-  // unit tests without an auth context keep compiling; every
-  // production caller passes adminUserId.
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  // re-check (see lib/admin-role.ts). Task 12 (F6/H-6):
+  // `adminUserId` is REQUIRED (shared type) — a call without it
+  // no longer compiles, and a call with a non-admin id throws
+  // before touching the tables.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const summary: AdminDataQualitySummary = {
     ...EMPTY_SUMMARY,
     verification: { verified: 0, unverified: 0, stale: 0, unknown: 0 },
@@ -629,6 +644,24 @@ export async function getAdminDataQualitySummary(
     // bound while a verification/source column is missing: say so
     // on the surface instead of showing a bare number.
     summary.scoreMayUnderstate = summary.columnsMissing || summary.merchantSourceMissing;
+    // Cycle 4 (M-97) — dead affiliate links, on demand only:
+    // live HEAD checks are slow, so they run only when the
+    // caller asks (API ?include=dead-links). A failed check run
+    // leaves the field null ("not checked") with a note — never
+    // an invented empty result.
+    if (opts.includeDeadLinks) {
+      try {
+        summary.deadAffiliateLinks = await checkAffiliateLinks(supabase, { limit: 50 });
+        if (summary.deadAffiliateLinks.dead > 0) {
+          summary.notes.push(
+            `${summary.deadAffiliateLinks.dead} dead affiliate link${summary.deadAffiliateLinks.dead === 1 ? '' : 's'} found — see deadAffiliateLinks. Check the merchant listing before removing a link; a link can also fail because the merchant blocks HEAD requests.`
+          );
+        }
+      } catch {
+        summary.deadAffiliateLinks = null;
+        summary.notes.push('Affiliate-link check could not run.');
+      }
+    }
     return summary;
   } catch (err) {
     logger.error('getAdminDataQualitySummary: unexpected error', { error: String(err) });

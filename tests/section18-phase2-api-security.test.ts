@@ -2,9 +2,12 @@
  * Section 18, Phase 2 — API security & reliability (audit §12
  * items 48, 49, 51, 55, 11, 12; §1 #33, #34, #36, #75, #58, #59).
  *
- * - 48 health honesty: degraded → 503 (was 200), auth check
- *   inspects the getUser error AND the null-user case, Stripe-down
- *   counts toward degraded.
+ * - 48 health honesty: the DEEP check (checkHealth) still reports
+ *   degraded → 503, auth down on anonymous getUser, and Stripe-down
+ *   counting toward degraded — but only behind admin auth
+ *   (GET /api/v1/admin/health, Cycle 4 M-06). The public
+ *   GET /api/v1/health is the shallow liveness probe: 200 whenever
+ *   the app serves, with the DB state in the body.
  * - 49 monitoring 503: uptime/incidents answer 503 on a DB/table
  *   error, 200 with the honest empty summary only when the query
  *   succeeds with no rows. (/status is a page, not an API handler
@@ -51,6 +54,7 @@ vi.mock('@/lib/api/middleware', () => ({
   getClientIp: (request: NextRequest) =>
     request.headers.get('x-real-ip') ?? '127.0.0.1',
   requireAuth: async () => ({ userId: 'user-1' }),
+  requireVerifiedEmail: async () => ({ userId: 'user-1' }),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -299,6 +303,12 @@ describe('item 48 — health honesty (audit §1 #33)', () => {
     expect(health.status).toBe('unhealthy');
   });
 
+  // Cycle 4 (M-06) — the public endpoint is the SHALLOW liveness
+  // probe: 200 whenever the app serves. An anonymous auth read
+  // (user:null) no longer fails it — there is no auth check here
+  // at all — and a down database is 'degraded' in the body, never
+  // a 503. The deep 503 contract lives on GET /api/v1/admin/health
+  // (tests/health-split.test.ts).
   it('GET /api/v1/health returns 200 when healthy', async () => {
     mocks.supabaseClient = healthSupabase();
     const res = await healthGET(
@@ -307,19 +317,22 @@ describe('item 48 — health honesty (audit §1 #33)', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.status).toBe('healthy');
+    expect(body.data.checks.database.status).toBe('up');
+    expect(body.data.checks.auth).toBeUndefined();
   });
 
-  it('GET /api/v1/health returns 503 when degraded (anon auth → down)', async () => {
+  it('GET /api/v1/health returns 200 liveness when auth would read down (no auth check)', async () => {
     mocks.supabaseClient = healthSupabase({ user: null });
     const res = await healthGET(
       new NextRequest('http://localhost/api/v1/health')
     );
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.data.status).toBe('degraded');
+    expect(body.data.status).toBe('healthy');
+    expect(body.data.checks.database.status).toBe('up');
   });
 
-  it('GET /api/v1/health returns 503 when unhealthy', async () => {
+  it('GET /api/v1/health returns 200 with database down in the body when the DB is down', async () => {
     process.env.STRIPE_SECRET_KEY = 'sk_test_fake_key_for_health_tests_only';
     mocks.stripeClient = {
       balance: {
@@ -336,10 +349,11 @@ describe('item 48 — health honesty (audit §1 #33)', () => {
     const res = await healthGET(
       new NextRequest('http://localhost/api/v1/health')
     );
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.success).toBe(false);
-    expect(body.error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(body.data.status).toBe('degraded');
+    expect(body.data.checks.database.status).toBe('down');
+    expect(body.success).toBe(true);
   });
 });
 

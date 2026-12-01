@@ -37,6 +37,7 @@ import {
   SCAN_ANON_PER_MIN,
   isProviderBudgetExhaustedAsync,
 } from '@/services/ai-engine/usage';
+import { validateBody, scanSchema } from '@/lib/api/validation';
 
 // Section 19, Phase 1 (§12 #10) — expensive inline AI work runs under
 // maxDuration 60 (matching the 5 cron routes), not the platform default.
@@ -54,8 +55,17 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const keywords = typeof body?.keywords === 'string' ? body.keywords.trim() : '';
-    const imageUrl = typeof body?.imageUrl === 'string' ? body.imageUrl.trim() : '';
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). The schema
+    // (lib/api/validation.ts) already existed for this route and
+    // was never wired; the route's own mode/SSRF checks below are
+    // unchanged.
+    const validation = validateBody(scanSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const keywords = typeof validation.data.keywords === 'string' ? validation.data.keywords.trim() : '';
+    const imageUrl = typeof validation.data.imageUrl === 'string' ? validation.data.imageUrl.trim() : '';
 
     const mode = decideScanMode({
       serpApiConfigured: isVisualSearchConfigured(),

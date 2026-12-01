@@ -61,6 +61,7 @@ import {
   resolveFollowUpQuery,
   type ChatHistoryTurn,
 } from '@/lib/deal-finder-stream';
+import { validateBody, dealFinderSchema } from '@/lib/api/validation';
 
 /** Keep only well-formed history turns ({ role, content } strings). */
 function parseHistoryTurns(value: unknown): ChatHistoryTurn[] {
@@ -152,6 +153,23 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). The legacy
+    // { message } shape, the useChat { messages } shape, history and
+    // contextProducts are all bounded by dealFinderSchema; the
+    // route's own checks below keep their messages (message
+    // required, ≤ 500 chars). Unknown body fields are dropped by
+    // the schema, exactly as the old per-field reads ignored them.
+    const validation = validateBody(dealFinderSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const validated = validation.data;
+    const bodyMessages = validated.messages;
+    const bodyMessage = validated.message;
+    const bodyHistory = validated.history;
+    const bodyContextProducts = validated.contextProducts;
+    const bodyCountry = validated.country;
 
     // Two request shapes, one engine:
     // - Legacy: { message: string, country?: string }.
@@ -165,9 +183,9 @@ export async function POST(request: NextRequest) {
     let message: unknown;
     let useChatShape = false;
     let historyTurns: ChatHistoryTurn[] = [];
-    if (Array.isArray(body?.messages)) {
+    if (Array.isArray(bodyMessages)) {
       useChatShape = true;
-      historyTurns = parseHistoryTurns(body.messages);
+      historyTurns = parseHistoryTurns(bodyMessages);
       const lastUser = [...historyTurns]
         .reverse()
         .find((m) => m.role === 'user');
@@ -175,10 +193,10 @@ export async function POST(request: NextRequest) {
       // The last user turn is the query, not history for the engine.
       historyTurns = historyTurns.slice(0, historyTurns.length - 1);
     } else {
-      message = body?.message;
-      historyTurns = parseHistoryTurns(body?.history);
+      message = bodyMessage;
+      historyTurns = parseHistoryTurns(bodyHistory);
     }
-    const contextProducts = parseContextProducts(body?.contextProducts);
+    const contextProducts = parseContextProducts(bodyContextProducts);
 
     if (typeof message !== 'string' || message.trim() === '') {
       return badRequest('message is required');
@@ -197,7 +215,7 @@ export async function POST(request: NextRequest) {
     // IP detection). Unknown or missing codes fall back to US via
     // resolveRegion, so prices stay plain "$999.00" — never a
     // crash, never a guessed region.
-    const region = resolveRegion(typeof body?.country === 'string' ? body.country : null);
+    const region = resolveRegion(typeof bodyCountry === 'string' ? bodyCountry : null);
 
     const supabase = await createSupabaseServerClient();
     const { content, metadata } = await generateChatResponse(

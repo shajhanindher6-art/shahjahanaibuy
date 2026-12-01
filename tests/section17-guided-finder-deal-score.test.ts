@@ -16,6 +16,7 @@
  * Supabase client (in-memory ai_predictions rows); no DB, no network.
  */
 import { describe, expect, it, vi } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 
 vi.mock('@/services/products', () => ({
   getProducts: vi.fn(),
@@ -55,8 +56,7 @@ function makeClient(predictionRows: Array<Record<string, unknown>>) {
   };
   return {
     from: () => chain,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 function setup(predictionRows: Array<Record<string, unknown>>) {
@@ -73,8 +73,7 @@ function setup(predictionRows: Array<Record<string, unknown>>) {
         description: 'Lightweight laptop',
       },
     ],
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any);
+  } as unknown as Awaited<ReturnType<typeof getProducts>>);
   mockedEnrichProducts.mockResolvedValue([
     {
       id: 'prod-1',
@@ -85,8 +84,7 @@ function setup(predictionRows: Array<Record<string, unknown>>) {
       price: 999,
       bestRetailer: { name: 'Amazon', compareAt: 1099 },
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ] as any);
+  ] as unknown as Awaited<ReturnType<typeof enrichProducts>>);
   return makeClient(predictionRows);
 }
 

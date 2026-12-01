@@ -88,6 +88,7 @@ import { logger } from '@/lib/config/logger';
 import { logApiError } from '@/lib/api/error-logging';
 import { validateGtin } from '@/lib/gtin';
 import { BestBuyProvider } from './providers/bestbuy-provider';
+import { validateBestBuyCandidate } from './bestbuy-validation';
 import type { RawProductData } from './providers/types';
 import { ProviderBudgetExhaustedError } from './providers/errors';
 import { checkProviderBudget } from './provider-budget';
@@ -456,6 +457,33 @@ async function linkOneProduct(
     result.skippedNoMatch += 1;
     return push('skipped-no-match');
   }
+
+  // Phase 5.5 (Task E) — validate each candidate BEFORE it can
+  // be scored: a candidate with no positive price, a non-USD
+  // currency, a malformed SKU or an off-host URL is malformed
+  // for the Best Buy path and can never become a verified
+  // product. Invalid candidates are dropped (logged with the
+  // reason); when none remain the product has no usable match.
+  // A valid-but-uncertain candidate still goes to scoring below
+  // and lands in skipped-review when it scores under 0.85.
+  const validCandidates: RawProductData[] = [];
+  for (const c of candidates) {
+    const check = validateBestBuyCandidate(c);
+    if (check.valid) {
+      validCandidates.push(c);
+    } else {
+      logger.warn('linkBestBuySources: dropping invalid Best Buy candidate', {
+        productId: product.id,
+        externalId: c.externalId,
+        reason: check.reason,
+      });
+    }
+  }
+  if (validCandidates.length === 0) {
+    result.skippedNoMatch += 1;
+    return push('skipped-no-match');
+  }
+  candidates = validCandidates;
 
   // Score every candidate with the shared matcher (same
   // threshold, same vetoes as eBay). The best-scoring candidate

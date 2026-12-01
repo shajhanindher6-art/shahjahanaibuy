@@ -36,7 +36,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Cheapest Store by Category — SmartBuy AI',
+  title: 'Cheapest Store by Category',
   description:
     'Which store has the lowest recorded price in each category? An honest two-store comparison from recorded prices only — Amazon vs Best Buy, product named behind every low.',
   alternates: {

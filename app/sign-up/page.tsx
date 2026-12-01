@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/features/auth';
+import { env } from '@/lib/config/env';
 import {
   parseReferralCodeFromSearch,
   storePendingReferralCode,
@@ -19,10 +20,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { useToast } from '@/hooks/use-toast';
 import { formatCooldownSeconds, useResendCooldown } from '@/lib/auth/resend-cooldown';
 
 export default function SignUpPage() {
   const router = useRouter();
+  const { toast } = useToast();
   const { signUp, signInWithGoogle, resendVerification } = useAuth();
 
   const [fullName, setFullName] = useState('');
@@ -77,8 +80,8 @@ export default function SignUpPage() {
       if (result.success) {
         if (result.error) {
           // No session yet (email confirmation required) — the
-          // code stays stored; /auth/callback attributes it once
-          // the user signs in.
+          // code stays stored; the AuthProvider attributes it on
+          // SIGNED_IN once the user signs in.
           setMessage(result.error);
         } else {
           // Session exists: attribute this signup to the referrer
@@ -99,6 +102,14 @@ export default function SignUpPage() {
           // the account is created later via /auth/callback.
           // trackEvent() is consent-gated and never throws.
           trackEvent('user_signed_up', { method: 'email', success: true });
+          // Instant signup: the account is created AND the user is
+          // signed in, so say so clearly before the redirect — the
+          // toast is mounted in the root layout and survives the
+          // client-side navigation to /dashboard.
+          toast({
+            title: 'Account created — welcome to SmartBuy AI!',
+            description: "You're signed in and ready to go.",
+          });
           router.push('/dashboard');
         }
       } else {
@@ -219,19 +230,27 @@ export default function SignUpPage() {
         </Button>
       </form>
 
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center">
-          <span className="w-full border-t" />
-        </div>
-        <div className="relative flex justify-center text-xs uppercase">
-          <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
-        </div>
-      </div>
+      {/* Repair Agent A (A7): the Google kill-switch
+          (NEXT_PUBLIC_ENABLE_GOOGLE_AUTH, default true) gates the
+          whole Google block — divider included, so disabling it
+          leaves no dangling "Or continue with". */}
+      {env.enableGoogleAuth && (
+        <>
+          <div className="relative my-6">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-card px-2 text-muted-foreground">Or continue with</span>
+            </div>
+          </div>
 
-      {/* Section 18, item 62 — the same Google button + flow as
-          sign-in; a new user no longer has to discover Google after
-          creating an account. */}
-      <GoogleSignInButton onClick={handleGoogle} loading={googleLoading} />
+          {/* Section 18, item 62 — the same Google button + flow as
+              sign-in; a new user no longer has to discover Google after
+              creating an account. */}
+          <GoogleSignInButton onClick={handleGoogle} loading={googleLoading} />
+        </>
+      )}
 
       <p className="mt-6 text-center text-xs text-muted-foreground">
         By creating an account, you agree to our{' '}

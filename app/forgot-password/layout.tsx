@@ -9,7 +9,7 @@
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'Forgot password — SmartBuy AI',
+  title: 'Forgot password',
   robots: {
     index: false,
     follow: false,

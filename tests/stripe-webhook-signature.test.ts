@@ -55,6 +55,9 @@ vi.mock('@/lib/stripe', async () => {
     isStripeConfigured: () => true,
     isStripeLiveMode: () => false,
     isStripeLiveLaunchApproved: () => false,
+    // N-L-02 live-mode guard: this file tests signature verification
+    // in test mode, so the guard is never blocking here.
+    isStripeLiveModeBlocked: () => false,
   };
 });
 

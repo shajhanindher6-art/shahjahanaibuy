@@ -7,6 +7,7 @@ import { resetEbayTokenCacheForTests } from '@/services/ebay-browse';
 import {
   ProviderFetchError,
   ProviderNotConfiguredError,
+  ProviderRateLimitedError,
 } from '@/services/providers/errors';
 
 // Retailers Delta — eBay registry wrapper over services/ebay-browse.ts.
@@ -142,11 +143,11 @@ describe('EbayProvider — search (mocked fetch)', () => {
     );
   });
 
-  it('a 429 from Browse becomes ProviderFetchError', async () => {
+  it('a 429 from Browse becomes ProviderRateLimitedError (Phase 2, G13 — never retried)', async () => {
     const fetchFn = ebayFetch(429, {});
     const provider = new EbayProvider({ fetchFn });
     await expect(provider.search({ query: 'macbook' })).rejects.toBeInstanceOf(
-      ProviderFetchError,
+      ProviderRateLimitedError,
     );
   });
 

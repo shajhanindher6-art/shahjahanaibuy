@@ -39,6 +39,7 @@ import {
   validateSpecCorrection,
 } from '@/services/admin-products';
 import { recordAdminAction } from '@/services/admin';
+import { checkCsrfOrigin } from '@/lib/api/csrf';
 import { logApiError } from '@/lib/api/error-logging';
 import {
   adminProductSpecsPatchSchema,
@@ -65,9 +66,9 @@ export async function GET(
   }
 
   try {
-    const { product, columnsMissing } = await getAdminProductById(service, params.id);
+    const { product, columnsMissing } = await getAdminProductById(service, params.id, { adminUserId: auth.userId });
     if (!product) return notFound('Product not found');
-    const view = await listProductSpecsForAdmin(service, params.id, product.category);
+    const view = await listProductSpecsForAdmin(service, params.id, product.category, { adminUserId: auth.userId });
     if (view.error) return internalError(view.error);
     return apiSuccess({ ...view, columnsMissing });
   } catch (err) {
@@ -84,6 +85,14 @@ export async function PATCH(
   const limited = await rateLimitResponse(`admin-products-specs-patch:${getClientIp(request)}`, 30);
   if (limited) return limited;
 
+  // Overnight B3 (M-2) — CSRF Origin check, mirroring the other
+  // admin mutations (e.g. app/api/v1/admin/products/[id]/route.ts
+  // PATCH): a cross-site browser POST carries a mismatched Origin.
+  // Absent Origin fails open for non-browser clients, same as
+  // elsewhere; the middleware layer checks this too.
+  const csrf = checkCsrfOrigin(request);
+  if (csrf) return csrf;
+
   const auth = await requireAdmin(request);
   if ('error' in auth) return auth.error;
 
@@ -97,7 +106,7 @@ export async function PATCH(
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return badRequest('A JSON object body is required.');
     }
-    const { product } = await getAdminProductById(service, params.id);
+    const { product } = await getAdminProductById(service, params.id, { adminUserId: auth.userId });
     if (!product) return notFound('Product not found');
     // Sections 21–25, Stage G, G-P2-1 — shared Zod shape gate
     // (type/shape only; runs after the 404 so an unknown product
@@ -116,7 +125,8 @@ export async function PATCH(
       params.id,
       product.category,
       validated.correction,
-      auth.userId
+      auth.userId,
+      { adminUserId: auth.userId }
     );
     if (result.error) return internalError(result.error);
     await recordAdminAction(

@@ -7,14 +7,18 @@
  * renders a page or calls a live service.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DICTIONARIES, tFor } from '@/lib/i18n';
+import { getDictionary, isLocaleLoaded, loadAllLocales, tFor } from '@/lib/i18n';
 import { SUPPORTED_LANGUAGES } from '@/lib/region';
 
 const root = (...parts: string[]) => join(process.cwd(), ...parts);
 const read = (rel: string) => readFileSync(root(rel), 'utf8');
+
+// Phase 5.5 Task C: dictionaries are lazy now — load all 20 once
+// for the whole file (same keys, same values, loaded on demand).
+beforeAll(async () => { await loadAllLocales(); });
 
 // The 15 Phase 1 keys added by this chunk (lib/i18n.ts).
 const PHASE_1_KEYS = [
@@ -97,15 +101,19 @@ describe('PWA — update notice (service-worker-register.tsx)', () => {
   });
 });
 
-describe('i18n Phase 1 — 167-key parity (109 + 63 Section 15 C3 keys − 6 dead keys + 1 coupons key, Section 16)', () => {
-  it('every language defines all 167 keys, no more and no fewer', () => {
-    expect(Object.keys(DICTIONARIES).sort()).toEqual([...SUPPORTED_LANGUAGES].sort());
+describe('i18n Phase 1 — 168-key parity (109 + 63 Section 15 C3 keys − 6 dead keys + 1 coupons key, Section 16, + 1 bannerDetected restored overnight 2026-11-24)', () => {
+  // Phase 5.5 Task C: dictionaries are lazy now — load all 20 once
+  // before asserting (same keys, same values, loaded on demand).
+  beforeAll(async () => { await loadAllLocales(); });
+
+  it('every language defines all 168 keys, no more and no fewer', () => {
+    for (const lang of SUPPORTED_LANGUAGES) expect(isLocaleLoaded(lang)).toBe(true);
     for (const lang of SUPPORTED_LANGUAGES) {
-      const keys = Object.keys(DICTIONARIES[lang]).sort();
-      expect(keys).toHaveLength(167);
+      const keys = Object.keys(getDictionary(lang)).sort();
+      expect(keys).toHaveLength(168);
       for (const key of PHASE_1_KEYS) {
-        expect(typeof DICTIONARIES[lang][key]).toBe('string');
-        expect(DICTIONARIES[lang][key].length).toBeGreaterThan(0);
+        expect(typeof getDictionary(lang)[key]).toBe('string');
+        expect(getDictionary(lang)[key].length).toBeGreaterThan(0);
       }
     }
   });
@@ -132,7 +140,7 @@ describe('i18n Phase 1 — 167-key parity (109 + 63 Section 15 C3 keys − 6 dea
 describe('i18n — heroSubtitle is the honest single source (Section 14, I-1)', () => {
   it('no language promises real-time prices anymore', () => {
     for (const lang of SUPPORTED_LANGUAGES) {
-      expect(DICTIONARIES[lang].heroSubtitle).not.toMatch(/real-?time/i);
+      expect(getDictionary(lang).heroSubtitle).not.toMatch(/real-?time/i);
     }
   });
 

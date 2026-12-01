@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Trade-in & second-hand finder — SmartBuy AI',
+  title: 'Trade-in & second-hand finder',
   description: 'Before buying new, see what your old product is worth and where you can trade it in. Trade-in programs are listed only when a real program is confirmed.',
   alternates: {
     canonical: `${appConfig.url}/tools/trade-in-finder`,

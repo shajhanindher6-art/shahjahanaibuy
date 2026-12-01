@@ -30,7 +30,7 @@
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
-import { assertAdminServiceAccess } from '@/lib/admin-role';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 import {
   getDeadLetterQueue,
   getQueue,
@@ -39,9 +39,9 @@ import {
 } from '@/lib/workers/queue';
 import type { JobResult } from '@/lib/workers/queue';
 
-export interface AdminServiceOptions {
-  adminUserId?: string;
-}
+// Task 12 (F6/H-6): `adminUserId` is REQUIRED (shared type in
+// lib/admin-role.ts). The local optional interface is gone.
+export type { AdminServiceOptions } from '@/lib/admin-role';
 
 function isMissingTableError(error: { code?: string; message?: string } | null): boolean {
   if (!error) return false;
@@ -81,11 +81,9 @@ export async function listAlertDeliveries(
     limit?: number;
     status?: string;
     channel?: string;
-  } = {}
-): Promise<ListAlertDeliveriesResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
   }
+): Promise<ListAlertDeliveriesResult> {
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const empty: ListAlertDeliveriesResult = {
     deliveries: [],
     counts: { pending: 0, sent: 0, failed: 0, total: 0 },
@@ -182,11 +180,9 @@ export interface ListGuestAlertDeliveriesResult {
 
 export async function listGuestAlertDeliveries(
   supabase: AnySupabaseClient,
-  opts: AdminServiceOptions & { limit?: number; status?: string } = {}
+  opts: AdminServiceOptions & { limit?: number; status?: string }
 ): Promise<ListGuestAlertDeliveriesResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const empty: ListGuestAlertDeliveriesResult = {
     deliveries: [],
     counts: { pending: 0, sent: 0, failed: 0, total: 0 },
@@ -268,11 +264,9 @@ export interface ListDigestFailuresResult {
 
 export async function listDigestFailures(
   supabase: AnySupabaseClient,
-  opts: AdminServiceOptions & { limit?: number } = {}
+  opts: AdminServiceOptions & { limit?: number }
 ): Promise<ListDigestFailuresResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const limit = Math.min(100, Math.max(1, opts.limit ?? 50));
   try {
     const { data, error } = await supabase

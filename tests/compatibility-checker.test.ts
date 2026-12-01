@@ -15,7 +15,8 @@ function product(
     name: partial.name ?? 'Product',
     brand: partial.brand ?? null,
     category: partial.category ?? null,
-    priceUsd: partial.priceUsd ?? 100,
+    priceEstimateUsd: partial.priceEstimateUsd ?? 100,
+    cheapestByCurrency: partial.cheapestByCurrency ?? [],
     ...partial,
   };
 }
@@ -117,7 +118,7 @@ describe('checkCompatibility — grading rules', () => {
           name: accessory.name,
           brand: accessory.brand,
           category: accessory.category,
-          priceUsd: accessory.priceUsd,
+          priceUsd: accessory.priceEstimateUsd,
         }
       );
       expect(graded.grade).not.toBe('Exact');

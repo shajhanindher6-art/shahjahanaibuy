@@ -223,7 +223,7 @@ describe('JSON-LD pack wiring (item 37)', () => {
   });
 
   it('deals renders an ItemList of product-linked deals only, deduped by slug', () => {
-    const text = readSource('app/deals/page.tsx');
+    const text = readSource('components/deals/deals-page-client.tsx');
     expect(text).toContain('dealsItemListJsonLd');
     expect(text).toContain('if (!deal.product) continue;');
     expect(text).toContain('if (seen.has(deal.product.slug)) continue;');
@@ -297,7 +297,7 @@ describe('llms.txt refresh (item 39)', () => {
 
   it('qualifies the 20-languages claim honestly', () => {
     expect(llms).toMatch(/20 languages/i);
-    expect(llms).toContain('167 chrome strings');
+    expect(llms).toContain('168 chrome strings');
     expect(llms).toContain('12 of the 20 languages are machine-translated');
     expect(llms).toContain('all other content');
     expect(llms).toMatch(/61 regions/i);

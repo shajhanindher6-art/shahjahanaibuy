@@ -59,7 +59,7 @@ function throwingClient(): AnySupabaseClient {
 
 /** Every Supabase call resolves with a DB error, never rows. */
 function errorClient(): AnySupabaseClient {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
   const builder: any = {
     select: () => builder,
     eq: () => builder,
@@ -192,7 +192,7 @@ describe('SerpAPI provider path — down / malformed / secret-safe (#81)', () =>
   });
 
   function stubSupabase(): AnySupabaseClient {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select: () => builder,
       eq: () => builder,
@@ -318,7 +318,7 @@ describe('Timeout paths — abort / timeout is retried, then fails honestly (#81
   });
 
   function stubSupabase(): AnySupabaseClient {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select: () => builder,
       eq: () => builder,

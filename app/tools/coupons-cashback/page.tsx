@@ -23,6 +23,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { Tag, DollarSign } from 'lucide-react';
 import { SiteHeader } from '@/components/layout/site-header';
 import { SiteFooter } from '@/components/layout/site-footer';
@@ -54,7 +55,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Coupons & Cashback Finder — SmartBuy AI',
+  title: 'Coupons & Cashback Finder',
   description:
     'Find coupon codes and cashback offers by store and category. Demo / seed data — sample offers from the demo catalog, not live merchant offers.',
   alternates: {
@@ -92,7 +93,12 @@ interface CouponsCashbackPageProps {
  */
 function toolLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default async function CouponsCashbackPage({
@@ -319,6 +325,7 @@ export default async function CouponsCashbackPage({
                           <p className="mt-3 text-sm">
                             <Link
                               href={merchant.websiteUrl}
+                              rel="nofollow sponsored"
                               className="underline underline-offset-4"
                             >
                               Shop at {merchant.name} →
@@ -379,6 +386,7 @@ export default async function CouponsCashbackPage({
                           <p className="mt-3 text-sm">
                             <Link
                               href={offer.termsUrl}
+                              rel="nofollow sponsored"
                               className="underline underline-offset-4"
                             >
                               Read the full terms →

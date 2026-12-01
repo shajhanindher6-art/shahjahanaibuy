@@ -21,7 +21,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const fakeSession = vi.hoisted(() => ({
-  user: null as { id: string; email?: string } | null,
+  user: null as { id: string; email?: string; email_confirmed_at?: string | null } | null,
   subscriptionRow: null as { stripe_customer_id: string } | null,
 }));
 
@@ -82,7 +82,7 @@ function req(path: string, body: unknown) {
 describe('POST /api/v1/subscriptions/checkout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test' };
+    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test', email_confirmed_at: '2026-11-27T00:00:00.000Z' };
     fakeSession.subscriptionRow = null;
     fakeStripe.configured = true;
     fakeStripe.liveBlocked = false;
@@ -178,7 +178,7 @@ describe('POST /api/v1/subscriptions/checkout', () => {
 describe('POST /api/v1/subscriptions/portal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test' };
+    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test', email_confirmed_at: '2026-11-27T00:00:00.000Z' };
     fakeSession.subscriptionRow = { stripe_customer_id: 'cus_test123' };
     fakeStripe.configured = true;
     fakeStripe.liveBlocked = false;

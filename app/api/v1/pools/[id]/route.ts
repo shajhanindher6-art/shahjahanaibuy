@@ -11,6 +11,15 @@
  * Graceful degradation: missing pools table → { poolsEnabled: false }
  * empty state; missing 033 columns/table → quantities default to 1
  * per member and target/bulk-note degrade to null.
+ *
+ * Privacy (B5): this endpoint is public (no auth) and returns
+ * counts only. Member UUIDs and the creator UUID are never
+ * exposed: `creatorId` is omitted and `quantities` is a plain
+ * array of per-member unit counts with no user ids attached. No
+ * caller needs member identity — the only frontend consumer
+ * (components/pools/smart-pool.tsx) does not even call this
+ * endpoint; it uses the list endpoint, which likewise strips
+ * creator_id.
  */
 
 import type { NextRequest } from 'next/server';
@@ -107,7 +116,6 @@ export async function GET(
         targetQuantity,
         bulkNote: typeof row.bulk_note === 'string' && row.bulk_note ? row.bulk_note : null,
         threshold,
-        creatorId: row.creator_id,
         status: row.status,
         createdAt: row.created_at,
         memberCount,
@@ -115,7 +123,9 @@ export async function GET(
         quantityProgress: poolQuantityProgressText(memberCount, memberQuantities, threshold, targetQuantity),
         quantityPercent: progress.quantityPercent,
         quantityReached: progress.quantityReached,
-        quantities: memberIds.map((userId, i) => ({ userId, quantity: memberQuantities[i] })),
+        // B5: per-member unit counts only — no userId is attached
+        // (the previous shape was [{ userId, quantity }]).
+        quantities: memberQuantities,
         shippingSplit,
         noGuaranteeNote: POOL_NO_GUARANTEE_NOTE,
       },

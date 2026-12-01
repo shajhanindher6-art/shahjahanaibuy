@@ -40,8 +40,14 @@ describe('dashboard server auth-gate (Section 15, B17)', () => {
 
   it('is an async Server Component that still renders the shell for signed-in users', () => {
     expect(dashboardLayout).toContain('export default async function DashboardLayout');
-    expect(dashboardLayout).toContain('<DashboardShell>{children}</DashboardShell>');
+    // Instant signup: the shell now also renders the non-blocking
+    // verification reminder above the page children — the old
+    // blocking redirect to /verify-email is gone.
+    expect(dashboardLayout).toContain('<DashboardShell>');
+    expect(dashboardLayout).toContain('<EmailVerificationReminder />');
+    expect(dashboardLayout).toContain('{children}');
     expect(dashboardLayout).toContain("export const dynamic = 'force-dynamic'");
+    expect(dashboardLayout).not.toContain("redirect('/verify-email')");
   });
 
   it('does not add a role check — any signed-in user may use the dashboard', () => {

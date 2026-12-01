@@ -1,11 +1,13 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '@/lib/config/env';
 import { getProducts } from '@/services/products';
 import { getLatestPrices } from '@/services/price-history';
 import { isSupportedLanguage, type Language } from '@/lib/region';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { tFor } from '@/lib/i18n';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Price } from '@/components/region/price';
@@ -41,6 +43,7 @@ import { StatsBar } from '@/components/home/stats-bar';
 import { RecentlyViewedStrip } from '@/components/home/recently-viewed-strip';
 import { HeroCopy } from '@/components/home/hero-copy';
 import { TiersSection } from '@/components/pricing/tiers-section';
+import { isStripeConfigured } from '@/lib/stripe';
 import { CurationGuidelines } from '@/components/curators/curation-guidelines';
 import { NewsletterCapture } from '@/components/home/newsletter-capture';
 import { PushOptInPrompt } from '@/components/home/push-opt-in-prompt';
@@ -60,7 +63,12 @@ import { PushOptInPrompt } from '@/components/home/push-opt-in-prompt';
  */
 function homepageLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 const features = [
@@ -131,17 +139,22 @@ const steps = [
  * What is verified here, and how:
  * - The three "No sign-in needed" tools (best time to buy, product
  *   Q&A, trade-in finder) call public APIs — their routes carry no
- *   requireAuth, unlike the other ten tool APIs. Their descriptions
+ *   requireAuth, unlike the other nine tool APIs. Their descriptions
  *   are taken from the tools' own pages.
  * - The three "New" tools (help-me-choose, budget-finder,
  *   store-finder) are being built in parallel: their descriptions
  *   say only what the Section 11 brief defines them to do, and no
  *   sign-in claim is made for them — their auth behaviour is not
  *   verified yet.
- * - The ten "Sign-in required" tools each call an API guarded by
+ * - The nine "Sign-in required" tools each call an API guarded by
  *   requireAuth and show a sign-in screen when logged out, so the
  *   preview says so plainly instead of pretending a guest can try
  *   them. Their one-liners reuse the /tools hub copy.
+ * - Price-Drop Digest is NOT in the sign-in list: it gained a
+ *   guest mode (Section 12, Chunk E) that builds the digest on
+ *   the device from local alerts, so a guest can use it without
+ *   signing in — email digests and cross-device sync still need
+ *   an account.
  */
 const toolsTryNow = [
   {
@@ -198,7 +211,7 @@ const toolsNeedSignIn: Array<{ name: string; href: string; description: string }
   {
     name: 'Shopping List Optimizer',
     href: '/tools/list-optimizer',
-    description: 'Your whole list, cheapest way — which item to buy from which store, with the total and the saving.',
+    description: 'Your whole list, cheapest way — which item to buy from which store, with the total and the saving. Saves to your account.',
   },
   {
     name: 'Receipt & Expense Tracker',
@@ -221,11 +234,6 @@ const toolsNeedSignIn: Array<{ name: string; href: string; description: string }
     description: '“How much have you saved so far” — total saved, this month, and your biggest saving, from confirmed recorded savings only.',
   },
   {
-    name: 'Price-Drop Digest',
-    href: '/tools/price-drop-digest',
-    description: 'One daily or weekly summary of your watched products — top deals first, each with one line saying why it is good.',
-  },
-  {
     name: 'Eco Shopping Coach',
     href: '/tools/eco-coach',
     description: 'A monthly carbon budget, with coach advice on each purchase — recorded carbon first, estimates always labelled as estimates.',
@@ -233,7 +241,7 @@ const toolsNeedSignIn: Array<{ name: string; href: string; description: string }
   {
     name: 'Smart Home Reorder Agent',
     href: '/tools/smart-home-agent',
-    description: 'Your home reorders itself: device triggers plus your reorder rules, with confirmation before every order.',
+    description: 'Set reorder rules; you confirm every order — SmartBuy never orders by itself.',
   },
   {
     name: '“Future You” Planner',
@@ -258,7 +266,7 @@ function ToolsPreviewSection({ language }: { language: Language }) {
           <p className="mt-4 text-lg text-muted-foreground">
             Every tool below does exactly what its card says — no sample
             results, no made-up examples. Three are open to everyone, three
-            are new, and the rest work on your own data, so they ask you to
+            are new, and nine work on your own data, so they ask you to
             sign in first.
           </p>
         </div>
@@ -294,7 +302,7 @@ function ToolsPreviewSection({ language }: { language: Language }) {
           ))}
         </div>
 
-        {/* The ten tools that need sign-in: what each one does, in
+        {/* The nine tools that need sign-in: what each one does, in
             one line, with the sign-in requirement stated plainly.
             A guest learns what they do here — the tool pages
             themselves show a sign-in screen when logged out. */}
@@ -325,7 +333,7 @@ function ToolsPreviewSection({ language }: { language: Language }) {
           <div className="mt-6 flex flex-col gap-3 sm:flex-row">
             <Button asChild>
               <Link href="/tools">
-                Browse all 16 tools
+                Browse all 46 tools
                 <ArrowRight className="ml-2 h-4 w-4" />
               </Link>
             </Button>
@@ -425,7 +433,8 @@ async function FeaturedProductsStrip({ language }: { language: Language }) {
                 <Card className="group h-full transition-shadow hover:shadow-lg">
                   <CardContent className="p-4">
                     <div className="mb-3 h-40 overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
-                      {product.imageUrl ? (
+                      {/* Phase 4 (Audit 3): render gate — unrenderable stored URLs show the placeholder. */}
+                      {product.imageUrl && isRenderableImageUrl(product.imageUrl) ? (
                         // Lazy + sized <img>: product photos come
                         // from merchant hosts outside next/image's
                         // remotePatterns allowlist (next.config.js),
@@ -498,6 +507,10 @@ async function FeaturedProductsStrip({ language }: { language: Language }) {
 
 export default function HomePage() {
   const language = homepageLanguage();
+  // Payments honesty note below branches on live Stripe state:
+  // "test mode" only when a key is configured, "not configured
+  // yet" while no key is set (same two branches as /pricing).
+  const stripeConfigured = isStripeConfigured();
 
   return (
     <>
@@ -524,7 +537,11 @@ export default function HomePage() {
             <section className="border-t py-12 md:py-16" aria-label="Featured products">
               <div className="container mx-auto px-4">
                 <div className="mx-auto max-w-2xl text-center">
-                  <h2 className="text-2xl font-bold tracking-tight md:text-3xl">{tFor(language, 'homeFeaturedHeading')}</h2>
+                {/* M-51: the fallback carries NO <h2> — the resolved
+                    strip below renders the one "Featured products"
+                    heading, and a second <h2> here duplicated it in
+                    crawled HTML. Same text, same styling, as a <p>. */}
+                <p className="text-2xl font-bold tracking-tight md:text-3xl" aria-hidden="true">{tFor(language, 'homeFeaturedHeading')}</p>
                   <p className="mt-2 text-muted-foreground">
                     Real products from our catalog, with their latest recorded prices.
                   </p>
@@ -750,13 +767,18 @@ export default function HomePage() {
               price-lock as a feature — and no trial terms exist
               anywhere in the code. This note, directly under the
               cards, says plainly that payments aren't live yet,
-              no trial starts, and no lock is in force. The CTA text
-              itself lives in lib/tiers.ts + the TiersSection
-              component, which this chunk does not own — see the
-              build report. */}
+              no trial starts, and no lock is in force. The Stripe
+              clause branches on isStripeConfigured(): "test mode"
+              only when a key is set, "not configured yet" while
+              no key is set. The CTA text itself lives in
+              lib/tiers.ts + the TiersSection component, which
+              this chunk does not own — see the build report. */}
           <p className="mx-auto max-w-2xl px-4 pb-16 text-center text-sm text-muted-foreground">
-            Payments aren&apos;t live yet — Stripe is in test mode, so no paid plan can be bought
-            today and no free trial starts. The $9.99/month Premium price is the planned price,
+            Payments aren&apos;t live yet —{' '}
+            {stripeConfigured
+              ? 'Stripe is in test mode, so no paid plan can be bought today and no free trial starts.'
+              : 'Stripe is not configured yet, so no paid plan can be bought today and no free trial starts.'}{' '}
+            The $9.99/month Premium price is the planned price,
             not a live charge. Price-lock is dormant until Stripe is configured — no lock is in
             force today.{' '}
             <Link href="/pricing" className="font-medium text-blue-600 underline underline-offset-4">

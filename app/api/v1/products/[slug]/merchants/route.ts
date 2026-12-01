@@ -9,6 +9,7 @@ import { apiSuccess, notFound, internalError } from '@/lib/api/responses';
 import { logApiRequest, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { getCachedProductBySlug } from '@/services/products';
 import { getMerchantProducts, getMerchants } from '@/services/commerce';
+import { expireBestBuyLinks } from '@/lib/bestbuy-terms';
 import {
   buildGeoAffiliateUrl,
   isGeoAffiliateEnabled,
@@ -36,13 +37,26 @@ export async function GET(
       return notFound('Product not found');
     }
 
-    const listings = await getMerchantProducts(supabase, product.id);
+    // Phase 4 (perf): listings and merchants are independent once
+    // product.id is known — one Promise.all instead of two
+    // sequential round-trips.
+    const [listings, merchants] = await Promise.all([
+      getMerchantProducts(supabase, product.id),
+      getMerchants(supabase),
+    ]);
 
     // Listings carry only a merchantId; a UUID is useless to a
     // shopper, so attach the merchant name here (no existing
     // consumer of this endpoint relied on the bare shape).
-    const merchants = await getMerchants(supabase);
     const nameById = new Map(merchants.map((m) => [m.id, m.name]));
+    const slugById = new Map(merchants.map((m) => [m.id, m.slug]));
+
+    // Phase 3 (Best Buy terms): a Best Buy response link is
+    // usable for 7 days from the fetch that issued it. Expired
+    // links are nulled here, server-side — the listing row stays
+    // with its price and "Last checked" date, but no dead link is
+    // shown. Other merchants are unaffected.
+    const withFreshLinks = expireBestBuyLinks(listings, slugById);
 
     // Phase 3 Prep: geo-targeted affiliate transform, server-side.
     // Country precedence: Vercel geo header, then the visitor's saved
@@ -53,7 +67,7 @@ export async function GET(
       request.headers.get('x-vercel-ip-country'),
       request.cookies.get('sb-country')?.value ?? null
     );
-    const withNames = listings.map((listing) => ({
+    const withNames = withFreshLinks.map((listing) => ({
       ...listing,
       merchantName: nameById.get(listing.merchantId) ?? null,
       url: buildGeoAffiliateUrl(listing.url, country),

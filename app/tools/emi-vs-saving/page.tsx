@@ -31,7 +31,7 @@ import { compareEmiVsSaving, parseEmiVsSavingParams } from '@/lib/emi-vs-saving'
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'EMI vs Save-Then-Buy Comparator — SmartBuy AI',
+  title: 'EMI vs Save-Then-Buy Comparator',
   description:
     'One price, both paths side by side: total EMI cost with interest vs saving monthly and buying outright. Same monthly outflow, honest arithmetic only.',
   alternates: {

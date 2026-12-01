@@ -1,7 +1,7 @@
 /**
  * Store directory index — /stores (Section 15, A3).
  *
- * Lists all 84 stores (80 local + 4 worldwide) grouped by
+ * Lists all 85 stores (80 local + 5 worldwide) grouped by
  * country, each linking to its /stores/[country]/[slug] page.
  * Built from the static registries only (lib/stores.ts,
  * lib/region.ts) — no database read, so this page is static.
@@ -12,6 +12,7 @@
  */
 
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import Link from 'next/link';
 import { appConfig } from '@/lib/config/app';
 import { SiteHeader } from '@/components/layout/site-header';
@@ -23,15 +24,31 @@ import {
 import { buildBreadcrumbJsonLd, toJsonLd } from '@/lib/json-ld';
 
 export const metadata: Metadata = {
-  title: 'All stores — SmartBuy AI',
+  title: 'All stores',
   description:
     'Every store in the SmartBuy AI directory — 80 local stores across 60 countries plus worldwide retailers. Each store page links to that store’s own search results for every product and category in the catalog.',
   alternates: {
     canonical: `${appConfig.url}/stores`,
   },
+  openGraph: {
+    title: 'All stores — SmartBuy AI',
+    description:
+      'Every store in the SmartBuy AI directory — 80 local stores across 60 countries plus worldwide retailers. Each store page links to that store’s own search results for every product and category in the catalog.',
+    url: `${appConfig.url}/stores`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'All stores — SmartBuy AI',
+    description:
+      'Every store in the SmartBuy AI directory — 80 local stores across 60 countries plus worldwide retailers. Each store page links to that store’s own search results for every product and category in the catalog.',
+  },
 };
 
 export default function StoresIndexPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const groups = groupStoresByCountry();
   const countryCount = groups.length - 1; // last group is Worldwide
 
@@ -40,6 +57,7 @@ export default function StoresIndexPage() {
       <SiteHeader />
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(
             buildBreadcrumbJsonLd(appConfig.url, [

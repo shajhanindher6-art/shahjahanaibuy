@@ -9,8 +9,8 @@ import {
 import { computeTrustGrade } from '@/lib/merchant-trust';
 
 describe('store trust checker directory', () => {
-  it('lists all 84 directory stores (80 local + 4 global)', () => {
-    expect(ALL_DIRECTORY_STORES).toHaveLength(84);
+  it('lists all 85 directory stores (80 local + 5 global)', () => {
+    expect(ALL_DIRECTORY_STORES).toHaveLength(85);
   });
 
   it('finds Amazon (GLOBAL) by its slug|country key', () => {

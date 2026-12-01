@@ -18,19 +18,20 @@
  *      Function worker can otherwise duplicate the chain). A
  *      `running` row older than the window is stale — a previous
  *      run that crashed before finishing — and is marked `failed`
- *      so a new run may start. The guard FAILS OPEN ONLY for a
- *      missing table (migration 040 not applied): the run proceeds
- *      unguarded and unrecorded, and a warning is logged — never a
- *      500. ANY other guard-read or insert error FAILS SAFE
- *      (Section 18, item 35 — coordinator decision, 12 Nov 2026):
- *      the run is NOT started, and the caller reports the honest
- *      not-started state. Failing open on any error used to let a
- *      transient DB error silently run the refresh unguarded,
- *      risking duplicate concurrent runs writing conflicting price
- *      history; failing closed on a guard error costs at most one
- *      6h refresh cycle (prices just stay stale one more cycle).
- *      Missing-table is the only error that must fail open — the
- *      Section 16/17 precedent (PGRST205 = table not applied).
+ *      so a new run may start. The guard FAILS CLOSED (B14,
+ *      Nov 2026 — this used to fail OPEN for a missing table):
+ *      when price_refresh_runs does not exist (migration 040
+ *      not applied) the run is SKIPPED with a loud log, never run
+ *      unguarded — a missing guard table means no duplicate-run
+ *      protection exists at all, so running anyway risked
+ *      duplicate concurrent runs writing conflicting price
+ *      history. ANY other guard-read or insert error also FAILS
+ *      SAFE (Section 18, item 35 — coordinator decision, 12 Nov
+ *      2026): the run is NOT started, and the caller reports the
+ *      honest not-started state. BEHAVIOUR CHANGE: price refresh
+ *      stops entirely until the owner applies migration 040;
+ *      that is the re-enable step, and the skip is loud so it is
+ *      not mistaken for a healthy idle.
  *   3. getLatestRefreshRun() — the status page's read of the
  *      latest run. Also fail-open: a missing table or any read
  *      error returns null and the page keeps its existing text.
@@ -103,6 +104,129 @@ export function scrubRefreshRunError(message: string | null | undefined): string
  * Scrubbing here used to blank the response too, which broke the
  * P1-1/P1-8 route tests and hid the failing step from the caller.
  */
+
+/** A step outcome for a wave the caller did not select: skipped, with the reason recorded. */
+export function skippedRefreshStep<T>(fallback: T, reason: string): RefreshStepOutcome<T> {
+  return { status: 'skipped', result: fallback, error: reason };
+}
+
+// ---------------------------------------------------------------------------
+// Wave-scoped (chunked) runs — Cycle 4, M-88
+// ---------------------------------------------------------------------------
+//
+// Vercel Hobby caps every cron route at 60s. The full 14-step
+// chain fits today only because the catalog is tiny (10 products,
+// no live provider); a long refresh can be cut mid-run by the
+// cap, leaving steps unrun with no record of where it stopped.
+// The chain is therefore split into WAVES, and the route accepts
+// `?waves=a,c` to run only the named waves in one invocation:
+// each wave is a sub-60s chunk, and the run row records a
+// resumable CURSOR (completed waves + next wave) so the
+// scheduler can fire the remaining waves as follow-up calls.
+// The default (no `waves` param) runs the whole chain exactly
+// as before — chunking is opt-in, never a behaviour change for
+// the single 6-hourly cron job.
+
+/** The refresh chain, split into sub-60s waves (step names as in the route). */
+export const REFRESH_WAVES = {
+  /** Live-fetch legs (sequential): eBay → pipeline → Best Buy source-link. */
+  a: ['ebay', 'pipeline', 'bestbuySources'],
+  /** Recorded-price legs (parallel): refresh + availability snapshots. */
+  b: ['refresh', 'stock'],
+  /** Post-refresh consumers (parallel): expiry, alerts, hunts, digest, saved searches, outcomes. */
+  c: ['alertExpiry', 'alerts', 'hunts', 'digest', 'savedSearches', 'outcomes'],
+  /** Drains (parallel): notification queue + guest alerts. */
+  d: ['notifications', 'guestAlerts'],
+  /** Guest email drain (sequential, after wave D). */
+  e: ['guestEmail'],
+} as const;
+
+export type RefreshWaveId = keyof typeof REFRESH_WAVES;
+
+/** All wave ids, in chain order. */
+export const REFRESH_WAVE_ORDER: RefreshWaveId[] = ['a', 'b', 'c', 'd', 'e'];
+
+/**
+ * Parse the `?waves=` query param: comma-separated wave letters
+ * (a–e, case-insensitive, whitespace tolerated, duplicates
+ * collapsed, chain order). No param (or empty) selects all waves.
+ * Returns `{ error }` for an unknown letter — the route answers
+ * 400 and runs nothing rather than silently running a subset.
+ */
+export function parseRefreshWaveSelection(
+  searchParams: URLSearchParams | null | undefined
+): { waves: RefreshWaveId[] } | { error: string } {
+  const raw = searchParams?.get('waves');
+  if (raw === null || raw === undefined || raw.trim() === '') {
+    return { waves: [...REFRESH_WAVE_ORDER] };
+  }
+  const letters = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s !== '');
+  const unknown = letters.filter(
+    (l) => !(REFRESH_WAVE_ORDER as string[]).includes(l)
+  );
+  if (unknown.length > 0) {
+    return {
+      error: `Unknown refresh wave(s): ${unknown.join(', ')} — use ?waves= with letters a-e (e.g. ?waves=a,b)`,
+    };
+  }
+  const selected = REFRESH_WAVE_ORDER.filter((w) =>
+    (letters as string[]).includes(w)
+  );
+  return { waves: selected };
+}
+
+/** Resumable cursor stored on the run row (migration 076, `cursor` jsonb). */
+export interface RefreshRunCursor {
+  /** Waves this call completed, in chain order. */
+  completedWaves: RefreshWaveId[];
+  /** Next selected wave not yet completed, or null when the chain is done. */
+  nextWave: RefreshWaveId | null;
+  updatedAt: string;
+}
+
+/**
+ * Record the run cursor on a price_refresh_runs row. Best-effort
+ * and never throwing: a missing table (040 unapplied) or a
+ * missing `cursor` column (076 unapplied) is a silent no-op —
+ * the chunk still ran, only its cursor was not recorded. Any
+ * other error is logged server-side and swallowed for the same
+ * reason: cursor bookkeeping must never fail a refresh.
+ */
+export async function updateRefreshRunCursor(
+  supabase: AnySupabaseClient,
+  runId: string | null,
+  cursor: RefreshRunCursor
+): Promise<void> {
+  if (!runId) return;
+  try {
+    const { error } = await supabase
+      .from(RUNS_TABLE)
+      .update({ cursor })
+      .eq('id', runId);
+    if (error) {
+      // 42P01/PGRST205 = table missing (040 unapplied);
+      // 42703/PGRST204 = `cursor` column missing (076 unapplied).
+      // Both are expected pre-application states, not failures.
+      const code = (error as { code?: string }).code;
+      if (code === '42P01' || code === 'PGRST205' || code === '42703' || code === 'PGRST204') {
+        return;
+      }
+      logger.warn('updateRefreshRunCursor: cursor update failed', {
+        runId,
+        error: error.message,
+      });
+    }
+  } catch (err) {
+    logger.warn('updateRefreshRunCursor: cursor update threw', {
+      runId,
+      error: String(err),
+    });
+  }
+}
+
 export async function runRefreshStep<T>(
   label: string,
   fn: () => Promise<T>,
@@ -182,6 +306,15 @@ export interface RefreshStepCounts {
    * flags await review in the data-quality panel.
    */
   suspiciousPriceChanges?: number;
+  /**
+   * Cycle 3 (M-66): verification stamps that failed after a live
+   * price was written (gate refusal, missing columns, or a failed
+   * stamp update). Optional: only the live-fetch steps (eBay,
+   * pipeline) report it. Stored in the run row so a run that
+   * fetched prices but stamped none of them is visible instead
+   * of reading as a clean success.
+   */
+  verificationFailures?: number;
 }
 
 /**
@@ -387,10 +520,11 @@ function isMissingTableError(error: { code?: string; message?: string } | null):
 /**
  * Section 18, item 35 — the same check for a THROWN error (a
  * transport failure throws an Error instead of returning
- * `{ error }`). Only a missing-table throw fails open; any other
- * throw fails safe. The message match is deliberately narrow:
- * PostgREST missing-table errors carry PGRST205 / 42P01 (or the
- * Postgres "relation … does not exist" text).
+ * `{ error }`). B14: a missing-table throw now ALSO fails closed
+ * (the run is skipped, never started unguarded). The message
+ * match is deliberately narrow: PostgREST missing-table errors
+ * carry PGRST205 / 42P01 (or the Postgres "relation … does not
+ * exist" text).
  */
 function isMissingTableThrown(err: unknown): boolean {
   if (!err) return false;
@@ -407,7 +541,7 @@ function isMissingTableThrown(err: unknown): boolean {
 export interface StartRefreshRunResult {
   /** False when another run is in progress OR the guard failed (see reason). */
   started: boolean;
-  /** The new run's id, or null when the table does not exist yet. */
+  /** The new run's id, or null when the run was not started. */
   runId: string | null;
   /** Present only when started is false. */
   reason?: 'run-in-progress' | 'guard-error';
@@ -415,6 +549,31 @@ export interface StartRefreshRunResult {
   existingRunId?: string;
   /** The guard error message, when reason is 'guard-error'. */
   error?: string;
+}
+
+/** B14 — the missing-guard-table error message (migration 040 not applied). */
+const MISSING_RUNS_TABLE_ERROR =
+  'price_refresh_runs table is missing (migration 040 not applied); refresh skipped until migration 040 is applied';
+
+/**
+ * B14 — FAIL CLOSED on a missing guard table: when
+ * price_refresh_runs does not exist there is no duplicate-run
+ * protection at all, so the run is SKIPPED (started: false,
+ * reason 'guard-error') with a LOUD log, never started
+ * unguarded. The owner re-enables refresh by applying migration
+ * 040. Mirrors the other guard-error returns below (loud log +
+ * logApiError, run not started).
+ */
+function missingRunsTableResult(): StartRefreshRunResult {
+  logger.error(
+    'tryStartRefreshRun: price_refresh_runs missing (migration 040 not applied) — run SKIPPED, NOT run unguarded; apply migration 040 to re-enable price refresh'
+  );
+  logApiError(new Error(MISSING_RUNS_TABLE_ERROR), {
+    route: 'refresh-run-guard',
+    status: 500,
+    context: { phase: 'guard-missing-table' },
+  });
+  return { started: false, runId: null, reason: 'guard-error', error: MISSING_RUNS_TABLE_ERROR };
 }
 
 export async function tryStartRefreshRun(
@@ -431,8 +590,7 @@ export async function tryStartRefreshRun(
       .limit(1);
     if (error) {
       if (isMissingTableError(error)) {
-        logger.warn('tryStartRefreshRun: price_refresh_runs missing (migration 040 not applied) — running unguarded');
-        return { started: true, runId: null };
+        return missingRunsTableResult();
       }
       // Section 18, item 35 — any OTHER guard-read error fails
       // SAFE: the run is not started. Running unguarded on a
@@ -451,8 +609,7 @@ export async function tryStartRefreshRun(
     running = (data ?? []) as Array<{ id: string; started_at: string }>;
   } catch (err) {
     if (isMissingTableThrown(err)) {
-      logger.warn('tryStartRefreshRun: price_refresh_runs missing (migration 040 not applied) — running unguarded');
-      return { started: true, runId: null };
+      return missingRunsTableResult();
     }
     logger.warn('tryStartRefreshRun: guard read threw — run NOT started', {
       error: String(err),
@@ -510,8 +667,7 @@ export async function tryStartRefreshRun(
       .single();
     if (error || !data) {
       if (error && isMissingTableError(error)) {
-        logger.warn('tryStartRefreshRun: price_refresh_runs missing (migration 040 not applied) — running unguarded');
-        return { started: true, runId: null };
+        return missingRunsTableResult();
       }
       // Section 18, item 35 — a failed run insert fails SAFE too:
       // without a recorded `running` row there is no guard, so the
@@ -535,8 +691,7 @@ export async function tryStartRefreshRun(
     return { started: true, runId: (data as { id: string }).id };
   } catch (err) {
     if (isMissingTableThrown(err)) {
-      logger.warn('tryStartRefreshRun: price_refresh_runs missing (migration 040 not applied) — running unguarded');
-      return { started: true, runId: null };
+      return missingRunsTableResult();
     }
     logger.warn('tryStartRefreshRun: run insert threw — run NOT started', {
       error: String(err),

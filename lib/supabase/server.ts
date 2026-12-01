@@ -11,6 +11,17 @@ export async function createSupabaseServerClient() {
   const cookieStore = cookies();
 
   return createServerClient(env.supabaseUrl, env.supabaseAnonKey, {
+    // B3 (Task 9): Secure flag in production only — see
+    // lib/supabase/client.ts for the @supabase/ssr 0.12.7
+    // verification and the reasons httpOnly and maxAge are NOT
+    // changed. sameSite ('lax', required for the PKCE
+    // code-verifier cookie) and path ('/') are pinned explicitly
+    // to the library defaults.
+    cookieOptions: {
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    },
     cookies: {
       getAll() {
         return cookieStore.getAll();

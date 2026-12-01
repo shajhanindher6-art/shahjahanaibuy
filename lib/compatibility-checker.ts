@@ -30,6 +30,7 @@ import {
   type CompatibilityGrade,
   type GradedCandidate,
 } from '@/services/compatibility';
+import type { CheapestPriceInCurrency } from '@/services/products';
 
 /** Carried on every verdict (audit §2 T10). */
 export const COMPATIBILITY_VERIFY_NOTE =
@@ -43,8 +44,20 @@ export interface CompatibilityProductInput {
   brand: string | null;
   /** Category TEXT field from the products row (may be null). */
   category: string | null;
-  /** Lowest recorded in-stock price, or null when unpriced. */
-  priceUsd: number | null;
+  /**
+   * H-06 Task 2 — FX-estimated USD comparison ("≈", the minimum
+   * `estimatedUsd` across the product's per-currency cheapest
+   * entries), or null when no estimate exists. Rendered with "≈";
+   * the per-currency original prices ride in `cheapestByCurrency`.
+   * (The grading engine's carried-through `priceUsd` field still
+   * receives this estimate — see checkCompatibility — because the
+   * engine is shared with the bundles route and the compatibility
+   * matrix, which feed it raw merchant-listing prices; renaming
+   * that engine field is a separate task.)
+   */
+  priceEstimateUsd: number | null;
+  /** Cheapest in-stock listing per original currency (may be empty). */
+  cheapestByCurrency: CheapestPriceInCurrency[];
 }
 
 export interface CompatibilityCheck {
@@ -106,7 +119,10 @@ export function checkCompatibility(
       name: accessory.name,
       brand: accessory.brand,
       category: accessory.category,
-      priceUsd: accessory.priceUsd,
+      // The engine carries the price through ungraded (grading
+      // uses brand/category only); it receives the FX estimate
+      // here, never a raw cross-currency price.
+      priceUsd: accessory.priceEstimateUsd,
     }
   );
   return {

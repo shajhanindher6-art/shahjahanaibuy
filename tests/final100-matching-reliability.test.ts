@@ -39,6 +39,7 @@ import {
   getRealListingCoverage,
   writeListingMatchConfidenceByProduct,
   readListingMatchConfidence,
+  attachMerchantListing,
 } from '@/services/merchant-listing-match';
 import {
   recordProviderHealthAttempt,
@@ -564,6 +565,58 @@ describe('manual listing match (F-P1-21)', () => {
     expect(coverage.searchUrlOnly).toBe(20);
     expect(coverage.realShare).toBe(0);
     expect(coverage.tableMissing).toBe(false);
+  });
+
+  it('attaching a new price to a VERIFIED row resets the stamp to unverified (M3)', async () => {
+    // Phase 4 (security, M3): a manual attach is not a fetch —
+    // the row's old 'verified' stamp referred to the OLD price/
+    // URL. Without the reset, the next gate run would see a
+    // freshly-touched, valid listing at a hand-typed price and
+    // stamp the rollup verified.
+    const { client, updates, tables } = makeFakeClient({
+      tables: {
+        merchants: [{ id: 'm-1', slug: 'ebay' }],
+        products: [{ id: 'p-1' }],
+        merchant_products: [
+          {
+            id: 'mp-1',
+            product_id: 'p-1',
+            merchant_id: 'm-1',
+            price: 899,
+            url: 'https://www.ebay.com/itm/111',
+            merchant_sku: '111',
+            price_verification_status: 'verified',
+            price_verified_at: '2026-11-20T00:00:00.000Z',
+            last_synced_at: '2026-11-20T00:00:00.000Z',
+          },
+        ],
+      },
+    });
+    const result = await attachMerchantListing(client, {
+      productId: 'p-1',
+      merchantSlug: 'ebay',
+      listingUrl: 'https://www.ebay.com/itm/222',
+      merchantSku: '222',
+      price: 799,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.merchantProductId).toBe('mp-1');
+    const reset = updates.find(
+      (u) =>
+        u.table === 'merchant_products' &&
+        u.patch.price_verification_status === 'unverified'
+    );
+    expect(reset).toBeDefined();
+    expect(reset?.patch).toMatchObject({
+      price_verification_status: 'unverified',
+      price_verified_at: null,
+      last_synced_at: null,
+    });
+    const row = tables.merchant_products.find((r) => r.id === 'mp-1');
+    expect(row?.price_verification_status).toBe('unverified');
+    expect(row?.price_verified_at).toBeNull();
+    expect(row?.last_synced_at).toBeNull();
+    expect(row?.price).toBe(799);
   });
 });
 

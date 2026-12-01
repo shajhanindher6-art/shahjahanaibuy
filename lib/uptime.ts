@@ -6,8 +6,16 @@
  * Before any check has been recorded there is no percentage — the
  * status page says "monitoring started <date>, no checks recorded
  * yet". A single failed check is never auto-promoted to an incident;
- * incidents are human-recorded (see docs/uptime.md).
+ * incidents are human-recorded (see docs/uptime.md). Cycle 4
+ * (M-116) changed the second half: TWO CONSECUTIVE failed checks
+ * for the same target DO auto-promote to an incident (status
+ * 'investigating', title `Uptime check failing: <target>`), because
+ * one failure can be a blip but two in a row at a 5-minute cadence
+ * is a real outage signal. A single failure still never promotes,
+ * and an already-open incident for the target is never duplicated.
  */
+
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 
 export interface UptimeCheckRow {
   checked_at: string;
@@ -167,5 +175,113 @@ export async function runUptimeCheck(
       responseMs: Date.now() - startedAt,
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Incident auto-promotion (Cycle 4, M-116)
+// ---------------------------------------------------------------------------
+
+/** Consecutive failed checks for one target that open an incident. */
+export const UPTIME_INCIDENT_AUTO_PROMOTE_FAILURES = 2;
+
+/** Title of the auto-promoted incident for a target — also the dedupe key. */
+export function uptimeIncidentTitle(targetUrl: string): string {
+  return `Uptime check failing: ${targetUrl}`;
+}
+
+/**
+ * Pure promotion rule: promote after at least two consecutive
+ * failures, unless an incident for this target is already open.
+ */
+export function shouldAutoPromoteIncident(args: {
+  consecutiveFailures: number;
+  hasOpenIncident: boolean;
+}): boolean {
+  return (
+    args.consecutiveFailures >= UPTIME_INCIDENT_AUTO_PROMOTE_FAILURES &&
+    !args.hasOpenIncident
+  );
+}
+
+/**
+ * Auto-promote a failed target to an incident, after the check
+ * row is recorded. Called by POST /api/v1/monitoring/uptime/check
+ * only when the check just failed.
+ *
+ *   1. Read the last 2 checks for the target (newest first) and
+ *      count consecutive failures from the newest row.
+ *   2. When fewer than 2, do nothing — a single failure is a
+ *      blip, not an incident.
+ *   3. When 2+, check for an open incident with this target's
+ *      title (resolved_at NULL and status not 'resolved'); when
+ *      one exists, do nothing — never duplicate an open incident.
+ *   4. Otherwise insert the incident (status 'investigating').
+ *
+ * Best-effort and never throwing: a missing table (032
+ * unapplied), a failed read, or a failed insert returns
+ * { promoted: false } and the check response is unaffected —
+ * the failed check row itself is the evidence, the incident is
+ * a convenience. Returns the new incident id when one was
+ * created.
+ */
+export async function maybeAutoPromoteUptimeIncident(
+  supabase: AnySupabaseClient,
+  targetUrl: string
+): Promise<{ promoted: boolean; incidentId: string | null; consecutiveFailures: number }> {
+  const none = (consecutiveFailures: number) => ({
+    promoted: false,
+    incidentId: null,
+    consecutiveFailures,
+  });
+  try {
+    const { data: recent, error: recentError } = await supabase
+      .from('uptime_checks')
+      .select('checked_at, ok')
+      .eq('target_url', targetUrl)
+      .order('checked_at', { ascending: false })
+      .limit(UPTIME_INCIDENT_AUTO_PROMOTE_FAILURES);
+    if (recentError || !recent) return none(0);
+    let consecutiveFailures = 0;
+    for (const row of recent as Array<{ ok: boolean }>) {
+      if (row.ok) break;
+      consecutiveFailures += 1;
+    }
+    if (consecutiveFailures < UPTIME_INCIDENT_AUTO_PROMOTE_FAILURES) {
+      return none(consecutiveFailures);
+    }
+    const { data: open, error: openError } = await supabase
+      .from('uptime_incidents')
+      .select('id, status')
+      .eq('title', uptimeIncidentTitle(targetUrl))
+      .is('resolved_at', null);
+    if (openError || !open) return none(consecutiveFailures);
+    const hasOpenIncident = (open as Array<{ status: string }>).some(
+      (row) => row.status !== 'resolved'
+    );
+    if (!shouldAutoPromoteIncident({ consecutiveFailures, hasOpenIncident })) {
+      return none(consecutiveFailures);
+    }
+    const { data: created, error: insertError } = await supabase
+      .from('uptime_incidents')
+      .insert({
+        title: uptimeIncidentTitle(targetUrl),
+        status: 'investigating',
+        description:
+          `Auto-promoted after ${consecutiveFailures} consecutive failed uptime checks ` +
+          `of ${targetUrl} (in-app check runner, 5-minute cadence). A single failed check never ` +
+          `promotes; two in a row is treated as a real outage signal. Resolve it from /admin or the ` +
+          `SQL editor when the site is back.`,
+      })
+      .select('id')
+      .single();
+    if (insertError || !created) return none(consecutiveFailures);
+    return {
+      promoted: true,
+      incidentId: (created as { id: string }).id,
+      consecutiveFailures,
+    };
+  } catch {
+    return none(0);
   }
 }

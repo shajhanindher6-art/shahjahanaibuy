@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { headers } from 'next/headers';
 import { SiteHeader } from '@/components/layout/site-header';
 import { SiteFooter } from '@/components/layout/site-footer';
 import { EventCountdown } from '@/components/seasonal/countdown';
@@ -23,11 +24,16 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const event = getEventBySlug(params.slug);
   if (!event) {
-    return { title: 'Event not found — SmartBuy AI' };
+    return { title: 'Event not found' };
   }
+  // `title` carries the brand suffix for the OG/Twitter cards
+  // (standalone titles, not templated). The `title:` field itself
+  // is the bare event name — the root layout's template appends
+  // " | SmartBuy AI", so a suffixed title here would render
+  // doubled (L-01).
   const title = `${event.name} — SmartBuy AI`;
   return {
-    title,
+    title: event.name,
     description: event.tagline,
     alternates: {
       canonical: `${appConfig.url}/events/${event.slug}`,
@@ -48,6 +54,8 @@ export async function generateMetadata({
 }
 
 export default function EventPage({ params }: { params: { slug: string } }) {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const event = getEventBySlug(params.slug);
   if (!event) notFound();
 
@@ -59,6 +67,7 @@ export default function EventPage({ params }: { params: { slug: string } }) {
           buildEventJsonLd). */}
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(buildEventJsonLd(appConfig.url, event)),
         }}

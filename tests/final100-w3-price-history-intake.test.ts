@@ -588,9 +588,20 @@ describe('resolveIntakeDataFreshness (F-P1-14)', () => {
   });
 
   it('eBay stamps the preview fetch time, never the approve time', () => {
-    expect(resolveIntakeDataFreshness('ebay-browse-api', '2026-11-13T09:00:00.000Z')).toBe(
-      '2026-11-13T09:00:00.000Z'
-    );
+    // Phase 4 (security, C1): the preview time must be RECENT —
+    // a fixed 2026-11-13 date is stale by the time this test runs.
+    const fresh = new Date(Date.now() - 60 * 1000).toISOString();
+    expect(resolveIntakeDataFreshness('ebay-browse-api', fresh)).toBe(fresh);
+  });
+
+  it('eBay rejects a stale preview time — older than the freshness window (C1)', () => {
+    const stale = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    expect(resolveIntakeDataFreshness('ebay-browse-api', stale)).toBeNull();
+  });
+
+  it('eBay rejects a future preview time (C1)', () => {
+    const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    expect(resolveIntakeDataFreshness('ebay-browse-api', future)).toBeNull();
   });
 
   it('eBay without a carried preview time stamps nothing', () => {

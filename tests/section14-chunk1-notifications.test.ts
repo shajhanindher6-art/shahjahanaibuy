@@ -174,7 +174,9 @@ describe('Section 14 Chunk 1 static wiring guards', () => {
   });
 
   it('Deal Hotspots Calendar is wired into /deals (not dead)', () => {
-    const deals = repoFile('app', 'deals', 'page.tsx');
+    // Cycle 5 (M-16/M-20): /deals is a server shell; the calendar
+    // lives in the client component it renders.
+    const deals = repoFile('components', 'deals', 'deals-page-client.tsx');
     expect(deals).toContain("from '@/components/deals/deal-hotspots-calendar'");
     expect(deals).toContain('<DealHotspotsCalendar');
   });
@@ -206,7 +208,7 @@ describe('Section 14 Chunk 1 static wiring guards', () => {
     const page = repoFile('app', 'compare', 'page.tsx');
     expect(page).toContain('href={row.url}');
     expect(page).toContain('href={r.url}');
-    expect(page).toContain('rel="noopener noreferrer"');
+    expect(page).toContain('rel="nofollow sponsored noopener noreferrer"');
     expect(page).toContain('Affiliate disclosure: SmartBuy may earn a commission');
   });
 

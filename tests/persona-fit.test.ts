@@ -19,7 +19,8 @@ function product(
     name: partial.name ?? 'Product',
     brand: partial.brand ?? null,
     category: partial.category ?? null,
-    priceUsd: partial.priceUsd ?? 500,
+    priceEstimateUsd: partial.priceEstimateUsd ?? 500,
+    cheapestByCurrency: partial.cheapestByCurrency ?? [],
     dataFreshness: '2026-11-02',
     attributes: partial.attributes ?? [],
     ...partial,
@@ -176,9 +177,9 @@ describe('rankPersonaMatches — honesty rules', () => {
     const matches = rankPersonaMatches(
       student,
       [
-        product({ slug: 'cheap-laptop', category: 'Laptops', priceUsd: 800 }),
-        product({ slug: 'pricey-laptop', category: 'Laptops', priceUsd: 2000 }),
-        product({ slug: 'unpriced-laptop', category: 'Laptops', priceUsd: null }),
+        product({ slug: 'cheap-laptop', category: 'Laptops', priceEstimateUsd: 800 }),
+        product({ slug: 'pricey-laptop', category: 'Laptops', priceEstimateUsd: 2000 }),
+        product({ slug: 'unpriced-laptop', category: 'Laptops', priceEstimateUsd: null }),
       ],
       1000
     );
@@ -189,8 +190,8 @@ describe('rankPersonaMatches — honesty rules', () => {
     const matches = rankPersonaMatches(
       student,
       [
-        product({ slug: 'pricey-phone', name: 'Pricey Phone', category: 'Smartphones', priceUsd: 900 }),
-        product({ slug: 'cheap-laptop', name: 'Cheap Laptop', category: 'Laptops', priceUsd: 400 }),
+        product({ slug: 'pricey-phone', name: 'Pricey Phone', category: 'Smartphones', priceEstimateUsd: 900 }),
+        product({ slug: 'cheap-laptop', name: 'Cheap Laptop', category: 'Laptops', priceEstimateUsd: 400 }),
       ],
       null
     );

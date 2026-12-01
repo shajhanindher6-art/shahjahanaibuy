@@ -18,8 +18,10 @@
  *
  * Response shapes (unchanged from the client flow, so the
  * sign-up page branches exactly as before):
- *   - session present → { user, session } (auto-confirmed);
- *     the client `setSession()`s and proceeds signed in.
+ *   - session present → { user } (auto-confirmed); the client
+ *     re-reads the session the proxy set via cookies with
+ *     getSession() (Repair Agent A, A4 — no tokens are returned)
+ *     and proceeds signed in.
  *   - no session → { message } (confirm-by-email); the client
  *     shows the message as a success-with-message.
  */
@@ -100,11 +102,10 @@ export async function POST(request: NextRequest) {
     return apiSuccess({ message: VERIFY_EMAIL_MESSAGE });
   }
 
+  // Repair Agent A (A4): no session tokens in the response — the
+  // server-set cookies carry the session; the browser client
+  // re-reads it with getSession(). Shape otherwise unchanged.
   return apiSuccess({
     user: { id: data.user?.id ?? null, email: data.user?.email ?? email },
-    session: {
-      access_token: data.session.access_token,
-      refresh_token: data.session.refresh_token,
-    },
   });
 }

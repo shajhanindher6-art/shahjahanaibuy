@@ -8,7 +8,7 @@ import { RELEASES, PENDING_SYNC_RELEASES, type ChangelogRelease } from './releas
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Changelog — SmartBuy AI',
+  title: 'Changelog',
   description:
     'What changed on SmartBuy AI, and when — built from the real release record, with commit IDs and changed files.',
   alternates: {

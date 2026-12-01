@@ -103,9 +103,10 @@ export function DashboardSidebar({ onNavigate }: { onNavigate?: () => void }) {
   }, []);
 
   // Section 18, item 63 — sign-out asks first, then reports a
-  // failure instead of silently redirecting. The provider's
-  // signOut() never throws today, but a failed sign-out must not
-  // look like a successful one.
+  // failure instead of silently redirecting. Repair Agent A (A6):
+  // the provider's signOut() now returns { success, error } and
+  // keeps local state on failure, so a failed sign-out must not
+  // look like a successful one — no redirect, error shown below.
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
@@ -114,7 +115,14 @@ export function DashboardSidebar({ onNavigate }: { onNavigate?: () => void }) {
     setSignOutError('');
     setSigningOut(true);
     try {
-      await signOut();
+      const result = await signOut();
+      if (!result.success) {
+        setShowSignOutConfirm(false);
+        setSignOutError(
+          result.error ?? "We couldn't sign you out. Check your connection and try again."
+        );
+        return;
+      }
       setShowSignOutConfirm(false);
       router.replace('/sign-in');
     } catch {

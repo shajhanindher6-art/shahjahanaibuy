@@ -23,18 +23,17 @@
 
 import type { RefreshRunRow, RefreshStepCounts, RefreshStepSummary } from '@/services/refresh-run';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
-import { assertAdminServiceAccess } from '@/lib/admin-role';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 
 /**
  * Sections 21–25, Stage G, G-P1-4 — defense-in-depth options.
  * Pass `adminUserId` (the already-authenticated user id) and the
- * service re-checks the admin role before reading. Optional ONLY
- * so existing unit tests without an auth context keep compiling;
- * every production caller passes it.
+ * service re-checks the admin role before reading. Task 12
+ * (F6/H-6): `adminUserId` is REQUIRED (shared type in
+ * lib/admin-role.ts) — a call without it no longer compiles, and
+ * a call with a non-admin id throws before touching the table.
  */
-export interface AdminServiceOptions {
-  adminUserId?: string;
-}
+export type { AdminServiceOptions } from '@/lib/admin-role';
 
 const RUNS_TABLE = 'price_refresh_runs';
 
@@ -60,11 +59,9 @@ export interface ListRefreshRunsResult {
 export async function listRefreshRuns(
   supabase: AnySupabaseClient,
   limit = 50,
-  opts: AdminServiceOptions = {}
+  opts: AdminServiceOptions
 ): Promise<ListRefreshRunsResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data, error } = await supabase
       .from(RUNS_TABLE)

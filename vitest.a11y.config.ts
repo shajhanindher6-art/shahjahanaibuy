@@ -55,6 +55,19 @@ export default defineConfig({
       'tests/buying-considerations.test.tsx',
       'tests/owner-error-log-list.test.tsx',
       'tests/w2-label-honesty-render.test.tsx',
+      'tests/phase4-keyboard-gallery-tabs.test.tsx',
+      // Phase 5.5 Task C: i18n Option A provider first-paint +
+      // switching tests (jsdom — the main suite is node-only).
+      'tests/phase5-5-i18n-provider.test.tsx',
+      // Task 10 (F4): sign-out error handling — the delete-account
+      // card (audit gap D2) and the provider's signOut() contract
+      // (jsdom — the main suite is node-only).
+      'tests/auth-signout-f4.test.tsx',
+      'tests/auth-provider-signout-f4.test.tsx',
+      // Instant signup: the non-blocking email-verification reminder
+      // and the provider's signInWithGoogle redirect handling
+      // (jsdom — the main suite is node-only).
+      'tests/auth-email-verification-reminder.test.tsx',
     ],
     setupFiles: ['./tests/setup.ts'],
     environment: 'jsdom',

@@ -39,6 +39,7 @@
 
 import {
   explicitCurrencyCode,
+  isValidFeedImageUrl,
   isValidImageUrl,
   normalizeAvailability,
   normalizeGtinValue,
@@ -553,6 +554,13 @@ export interface GraphqlTransformResult {
   row: MerchantOfferRow | null;
   skipReason: string | null;
   hasIdentifier: boolean;
+  /**
+   * Phase 5 (WS2) — mirrors TransformResult.imageUrlDroppedHttp
+   * (lib/offers/cj-feed-transform.ts): true when the product's
+   * imageLink was a well-formed `http:` URL, so the row was kept
+   * with `image_url: null` instead of storing the http URL.
+   */
+  imageUrlDroppedHttp?: boolean;
 }
 
 function parseGraphqlPrice(
@@ -607,6 +615,13 @@ export function toMerchantOfferRow(
   if (!isValidImageUrl(imageUrl)) {
     return { row: null, skipReason: 'invalid-image', hasIdentifier: false };
   }
+  // Phase 5 (WS2) — same storage rule as the CSV transform: the
+  // feed-validity check above accepts http:, but only an https
+  // image is stored. An http imageLink keeps the row with
+  // image_url null, and the downgrade is recorded on the result.
+  const imageUrlIsHttps = isValidFeedImageUrl(imageUrl);
+  const storedImageUrl = imageUrlIsHttps ? imageUrl : null;
+  const imageUrlDroppedHttp = !imageUrlIsHttps;
 
   const gtin = normalizeGtinValue(product.gtin);
   const mpnRaw = product.mpn?.trim() ?? '';
@@ -667,7 +682,7 @@ export function toMerchantOfferRow(
       brand,
       title,
       description,
-      image_url: imageUrl,
+      image_url: storedImageUrl,
       affiliate_url: affiliateUrl,
       price: price.amount,
       sale_price: salePrice,
@@ -679,5 +694,6 @@ export function toMerchantOfferRow(
     },
     skipReason: null,
     hasIdentifier,
+    imageUrlDroppedHttp,
   };
 }

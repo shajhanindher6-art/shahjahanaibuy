@@ -172,7 +172,7 @@ import { POST as refreshPOST } from '@/app/api/v1/prices/refresh/route';
 
 beforeEach(() => {
   for (const k of Object.keys(tables)) delete tables[k];
-  process.env.CRON_SECRET = 'test-secret';
+  process.env.CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
   serviceMocks.createServiceClient.mockReturnValue(fakeClient);
   seed('merchants', [{ id: 'm1', slug: 'amazon' }]);
   seed('retailers', [{ id: 'r1', slug: 'amazon' }]);
@@ -220,7 +220,7 @@ describe('run counts in steps JSONB (item 38)', () => {
   it('stores honest per-step counts in the response and the run row', async () => {
     const req = new NextRequest('http://localhost/api/v1/prices/refresh', {
       method: 'POST',
-      headers: { authorization: 'Bearer test-secret', 'x-real-ip': '203.0.113.96' },
+      headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': '203.0.113.96' },
     });
     const res = await refreshPOST(req);
     expect(res.status).toBe(200);

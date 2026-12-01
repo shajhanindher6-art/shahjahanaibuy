@@ -57,6 +57,7 @@ import { refreshTrackedPrices, type PriceRefreshResult } from '@/services/price-
 import { checkPriceAlerts, type AlertCheckResult } from '@/services/alert-checker';
 import { processNotificationQueue } from '@/services/notification-dispatch';
 import { cleanupExpiredAlerts, type AlertExpiryCleanupResult } from '@/services/alert-expiry';
+import { hydrateProviderBreakers } from '@/services/monitoring';
 import {
   runRefreshStep,
   summarizeStep,
@@ -107,6 +108,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Cycle 4 (M-90) — hydrate the in-memory circuit breaker from
+    // the durable provider_health rows before any provider is
+    // called (same as the prices/refresh chain). Best-effort.
+    await hydrateProviderBreakers(supabase);
+
     // Section 15, P1-7 — one run at a time, across all triggers.
     // When another run is in progress this call skips (200 +
     // skipped: true) instead of duplicating the chain. Section 18,
@@ -148,6 +154,7 @@ export async function POST(request: NextRequest) {
       staleFlipped: 0,
       suspiciousPriceChanges: 0,
       currencyAssumedUsd: 0,
+      aiInvalidationFailures: 0,
       nonUsdCurrencies: [],
     };
     const zeroAlerts: AlertCheckResult = {

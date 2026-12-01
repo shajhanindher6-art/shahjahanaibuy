@@ -1,7 +1,7 @@
 /**
  * Store page — /stores/[country]/[slug] (Section 15, A3).
  *
- * One page per store (84 total: 80 local + 4 worldwide). Each
+ * One page per store (84 total: 80 local + 5 worldwide). Each
  * page links the catalog's products and categories to the
  * store's OWN search results via the existing
  * buildStoreSearchUrl() builder — never an invented URL, never
@@ -16,7 +16,7 @@
  * catalog at request time. A static prerender at build time
  * would run against placeholder env and bake in an empty list
  * (same reason as /products and /categories). generateStaticParams
- * still enumerates the 84 pages (verified by Next 13.5's build:
+ * still enumerates the 85 pages (verified by Next 13.5's build:
  * force-dynamic sets revalidate 0, so the params render on
  * demand instead of being prerendered).
  */
@@ -53,15 +53,32 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const entry = findStorePage(params.country, params.slug);
   if (!entry) {
-    return { title: 'Store not found — SmartBuy AI' };
+    return { title: 'Store not found' };
   }
   const countryName = getStoreCountryName(entry.country) ?? entry.country;
+  // `title` carries the brand suffix for the OG/Twitter cards
+  // (standalone titles, not templated). The `title:` field itself
+  // is bare — the root layout's template appends " | SmartBuy AI",
+  // so a suffixed title here would render doubled (L-01).
   const title = `${entry.store.name} (${countryName}) — SmartBuy AI`;
+  const description = `Search ${entry.store.name} ${countryName} for every product and category in the SmartBuy AI catalog — links to the store's own search results.`;
   return {
-    title,
-    description: `Search ${entry.store.name} ${countryName} for every product and category in the SmartBuy AI catalog — links to the store's own search results.`,
+    title: `${entry.store.name} (${countryName})`,
+    description,
     alternates: {
       canonical: `${appConfig.url}${entry.path}`,
+    },
+    openGraph: {
+      title,
+      description,
+      url: `${appConfig.url}${entry.path}`,
+      type: 'website',
+      locale: 'en_US',
+    },
+    twitter: {
+      card: 'summary',
+      title,
+      description,
     },
   };
 }
@@ -163,7 +180,7 @@ export default async function StorePage({
             <a
               href={store.websiteUrl}
               target="_blank"
-              rel="noopener noreferrer"
+              rel="nofollow sponsored noopener noreferrer"
               className="text-sm text-primary underline"
             >
               Visit {store.name} homepage ↗
@@ -227,7 +244,7 @@ export default async function StorePage({
                         <a
                           href={link.searchUrl}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="nofollow sponsored noopener noreferrer"
                           className="block font-medium text-primary underline"
                         >
                           {link.label} on {store.name} ↗
@@ -263,7 +280,7 @@ export default async function StorePage({
                         <a
                           href={link.searchUrl}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="nofollow sponsored noopener noreferrer"
                           className="block font-medium text-primary underline"
                         >
                           {link.label} on {store.name} ↗

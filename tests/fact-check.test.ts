@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runAutomatedChecks } from '@/lib/fact-check';
+import { runAutomatedChecks, DECEPTIVE_ADVERTISING_POLICY_SUMMARY } from '@/lib/fact-check';
 import { computeAccuracy, accuracyScore, type AccuracySample } from '@/lib/price-accuracy';
 
 function sample(overrides: Partial<AccuracySample> = {}): AccuracySample {
@@ -184,5 +184,38 @@ describe('accuracyScore', () => {
     expect(result.score).toBe(95);
     expect(result.caution).toBe(false);
     expect(result.status).toBe('ok');
+  });
+});
+
+// M-109: the deceptive-advertising policy summary wired into the
+// fact-check flow (admin queue + public meaning endpoint) must state
+// the rules the takedown loop enforces — what counts as deceptive,
+// same-day takedown, and the appeal path — and must point at the full
+// draft policy doc without claiming it is adopted.
+describe('DECEPTIVE_ADVERTISING_POLICY_SUMMARY', () => {
+  it('is non-empty published text naming the deceptive patterns', () => {
+    expect(typeof DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toBe('string');
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY.length).toBeGreaterThan(100);
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('deceptive');
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('Verified');
+  });
+
+  it('states the same-day takedown and the fresh-check relist rule', () => {
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('taken down');
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('same day');
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('fresh fact-check');
+  });
+
+  it('states the appeal path and points at the draft policy doc', () => {
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('appeal');
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain(
+      'docs/deceptive-advertising-policy.md'
+    );
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).toContain('draft for owner adoption');
+  });
+
+  it('does not promise a response time or a guarantee', () => {
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).not.toMatch(/guarantee/i);
+    expect(DECEPTIVE_ADVERTISING_POLICY_SUMMARY).not.toMatch(/within \d+ (hours|days)/i);
   });
 });

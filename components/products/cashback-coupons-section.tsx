@@ -311,7 +311,7 @@ export function CashbackCouponsSection({ productId, price, compareAtPrice }: Cas
                     <a
                       href={offer.termsUrl}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="nofollow sponsored noopener noreferrer"
                       className="mt-1.5 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
                     >
                       Terms apply <ExternalLink className="h-3 w-3" />

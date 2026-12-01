@@ -55,7 +55,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Refurbished Buying Checklist — SmartBuy AI',
+  title: 'AI Refurbished Buying Checklist',
   description:
     'Buy certified refurbished safely: a condition-grade decoder, a 10-point inspection list, and a benchmark against the recorded new price. No refurbished offer is ever shown — only the checks.',
   alternates: {
@@ -380,7 +380,7 @@ export default async function RefurbishedChecklistPage({
                     <a
                       href={href}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="nofollow sponsored noopener noreferrer"
                       className="font-medium underline-offset-4 hover:underline"
                     >
                       Search refurbished on {store.name} →

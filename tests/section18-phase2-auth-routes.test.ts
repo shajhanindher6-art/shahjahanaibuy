@@ -21,7 +21,7 @@ vi.mock('@/lib/supabase/server', () => ({
   createSupabaseServerClient: async () => ({
     auth: {
       getUser: async () => ({
-        data: { user: { id: 'test-user-1', email: 'test@example.com' } },
+        data: { user: { id: 'test-user-1', email: 'test@example.com', email_confirmed_at: '2026-11-27T00:00:00.000Z' } },
         error: null,
       }),
       resetPasswordForEmail: async (email: string) => {

@@ -68,7 +68,7 @@ import { DEMO_DATA_NOTE } from '@/lib/coupons-cashback';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Deal Stacker — SmartBuy AI',
+  title: 'AI Deal Stacker',
   description:
     'Stack the best valid coupon, cashback offer, and recorded price drop for one product — each part shown separately with its source. Recorded prices only, never a guaranteed checkout total.',
   alternates: {

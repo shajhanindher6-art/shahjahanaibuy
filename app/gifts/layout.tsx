@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Gift Finder \u2014 SmartBuy AI',
+  title: 'Gift Finder',
   description:
     'Tell us the occasion, budget, recipient\u2019s country and interests, and we\u2019ll match real catalog products with real prices, deals, and stores.',
   alternates: {

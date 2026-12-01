@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'You\u2019re Offline \u2014 SmartBuy AI',
+  title: 'You\u2019re Offline',
   description:
     'You appear to have lost your internet connection. Live prices, search, and alerts need the network \u2014 pages you have already visited may still open from cache.',
   alternates: {

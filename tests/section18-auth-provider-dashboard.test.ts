@@ -20,26 +20,35 @@
  *   branches on (redirect / message / error).
  * - DashboardLayout: no user → redirect('/sign-in?reason=
  *   session-expired') (thrown, as Next's redirect() works); an
- *   unconfirmed email/password user → redirect('/verify-email')
- *   unless they skipped verification (sb_verify_skipped cookie);
- *   a confirmed user → the DashboardShell element with the
- *   caller's children. (The verify-email gate is Section 18
- *   Phase 2 item 6 — it landed in the layout while this file
- *   was being written; the first version of this test only knew
- *   the plain sign-in redirect, and the failing run is what
- *   surfaced the new gate.)
+ *   unconfirmed email/password user → the DashboardShell element
+ *   with the non-blocking EmailVerificationReminder above the
+ *   caller's children (instant signup: the old Section 18 Phase 2
+ *   item 6 redirect to /verify-email is GONE — verification is
+ *   optional for normal access, and the sb_verify_skipped cookie
+ *   is no longer consulted by the layout); a confirmed user → the
+ *   DashboardShell element with the reminder (which renders
+ *   nothing for them) and the caller's children.
  *
  * NOTE (file shape): `.test.ts` cannot contain JSX, so rendering
  * uses `createElement` (same pattern as tests/bnpl-line.test.ts).
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { createElement } from 'react';
-import { render, act } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { createElement, type ReactElement } from 'react';
+import { render, act, waitFor, cleanup } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const fakeBrowser = vi.hoisted(() => ({
   signUp: vi.fn(),
   session: null as { user: { id: string; email?: string } } | null,
+  authHandler: null as
+    | ((event: string, session: { user: { id: string } } | null) => void)
+    | null,
+}));
+
+const fakeReferral = vi.hoisted(() => ({
+  peek: vi.fn(),
+  clear: vi.fn(),
+  submit: vi.fn(),
 }));
 
 const fakeServerSession = vi.hoisted(() => ({
@@ -65,9 +74,14 @@ vi.mock('@/lib/supabase/client', () => ({
     auth: {
       signUp: (...args: unknown[]) => fakeBrowser.signUp(...args),
       getSession: async () => ({ data: { session: fakeBrowser.session } }),
-      onAuthStateChange: () => ({
-        data: { subscription: { unsubscribe: () => undefined } },
-      }),
+      onAuthStateChange: (
+        cb: (event: string, session: { user: { id: string } } | null) => void
+      ) => {
+        fakeBrowser.authHandler = cb;
+        return {
+          data: { subscription: { unsubscribe: () => undefined } },
+        };
+      },
     },
   }),
 }));
@@ -78,6 +92,12 @@ vi.mock('@/services/profiles', () => ({
 
 vi.mock('@/lib/guest-merge', () => ({
   runGuestMerge: async () => undefined,
+}));
+
+vi.mock('@/lib/referral', () => ({
+  peekPendingReferralCode: (...args: unknown[]) => fakeReferral.peek(...args),
+  clearPendingReferralCode: (...args: unknown[]) => fakeReferral.clear(...args),
+  submitReferralAttribution: (...args: unknown[]) => fakeReferral.submit(...args),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -102,6 +122,7 @@ import { AuthProvider, useAuth } from '@/features/auth';
 import type { AuthContextValue, AuthResult } from '@/types/auth';
 import DashboardLayout from '@/app/dashboard/layout';
 import DashboardShell from '@/components/layout/dashboard-shell';
+import EmailVerificationReminder from '@/components/dashboard/email-verification-reminder';
 
 describe('AuthProvider.signUp — Supabase boundary', () => {
   let captured: AuthContextValue | undefined;
@@ -134,10 +155,16 @@ describe('AuthProvider.signUp — Supabase boundary', () => {
         'New User'
       );
     });
+    // Repair Agent A (A10): the direct fallback now sends the same
+    // emailRedirectTo as the proxy path (/auth/callback) instead of
+    // letting Supabase's default redirect apply.
     expect(fakeBrowser.signUp).toHaveBeenCalledWith({
       email: 'new@example.test',
       password: 'correct-horse-battery',
-      options: { data: { full_name: 'New User' } },
+      options: {
+        data: { full_name: 'New User' },
+        emailRedirectTo: expect.stringContaining('/auth/callback'),
+      },
     });
     expect(result).toEqual({ success: true });
   });
@@ -221,18 +248,27 @@ describe('DashboardLayout — server guard (signup → dashboard, second end)', 
     ).rejects.toThrow('/sign-in?reason=session-expired');
   });
 
-  it('redirects an unconfirmed email/password user to /verify-email (item 6 gate)', async () => {
+  it('lets an unconfirmed email/password user straight into the dashboard — no /verify-email redirect (instant signup)', async () => {
+    // The old item 6 gate redirected here; verification is now
+    // optional for normal access, so the layout renders the shell
+    // with the reminder banner above the caller's children.
     fakeServerSession.user = {
       id: 'test-user-1',
       email_confirmed_at: null,
       app_metadata: { provider: 'email' },
     };
-    await expect(
-      DashboardLayout({ children: createElement('p', null, 'dash-kid') })
-    ).rejects.toThrow('/verify-email');
+    const el = await DashboardLayout({
+      children: createElement('p', null, 'dash-kid'),
+    });
+    expect(el.type).toBe(DashboardShell);
+    const kids = el.props.children as ReactElement[];
+    expect(Array.isArray(kids)).toBe(true);
+    expect(kids).toHaveLength(2);
+    expect(kids[0].type).toBe(EmailVerificationReminder);
+    expect(renderToStaticMarkup(createElement('div', null, kids[1]))).toContain('dash-kid');
   });
 
-  it('lets an unconfirmed user through when they skipped verification (sb_verify_skipped cookie)', async () => {
+  it('the legacy sb_verify_skipped cookie no longer gates anything — the shell renders with or without it', async () => {
     fakeServerSession.user = {
       id: 'test-user-1',
       email_confirmed_at: null,
@@ -255,11 +291,100 @@ describe('DashboardLayout — server guard (signup → dashboard, second end)', 
       children: createElement('p', null, 'dash-kid'),
     });
     expect(el.type).toBe(DashboardShell);
-    // The shell itself is a client component (needs its providers);
-    // render the children the guard passed through instead.
-    const html = renderToStaticMarkup(
-      createElement('div', null, el.props.children)
-    );
+    // The shell now also carries the reminder as its first child
+    // (it renders nothing at runtime for a confirmed user — see
+    // tests/auth-email-verification-reminder.test.tsx); render only
+    // the caller's children here, since the reminder needs its
+    // AuthProvider to mount.
+    const kids = el.props.children as ReactElement[];
+    expect(Array.isArray(kids)).toBe(true);
+    expect(kids).toHaveLength(2);
+    expect(kids[0].type).toBe(EmailVerificationReminder);
+    const html = renderToStaticMarkup(createElement('div', null, kids[1]));
     expect(html).toContain('dash-kid');
+  });
+});
+
+describe('AuthProvider SIGNED_IN referral attribution (Repair Agent C, D3)', () => {
+  // Attribution moved here from the deleted
+  // app/auth/callback/page.tsx: on SIGNED_IN the provider peeks
+  // for a pending ?ref= code (stored by the sign-up page), fires
+  // submitReferralAttribution fire-and-forget, and clears the
+  // code unless the outcome is 'retry' — the deleted page's exact
+  // logic, including its idempotency (the server only writes when
+  // profiles.referred_by is NULL and no referral_signups row
+  // exists). TOKEN_REFRESHED / SIGNED_OUT must never attribute.
+  afterEach(() => cleanup());
+
+  function Probe() {
+    return null;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeBrowser.session = null;
+    fakeBrowser.authHandler = null;
+    fakeReferral.peek.mockReturnValue('sb-aaaaaaaaaa');
+    fakeReferral.submit.mockResolvedValue('attributed');
+    render(createElement(AuthProvider, null, createElement(Probe)));
+  });
+
+  async function fireAuthEvent(
+    event: string,
+    session: { user: { id: string } } | null
+  ) {
+    await act(async () => {
+      fakeBrowser.authHandler?.(event, session);
+    });
+  }
+
+  it('attributes a pending code on SIGNED_IN and clears it on attributed', async () => {
+    await fireAuthEvent('SIGNED_IN', { user: { id: 'user-1' } });
+    await waitFor(() =>
+      expect(fakeReferral.submit).toHaveBeenCalledWith('sb-aaaaaaaaaa')
+    );
+    await waitFor(() => expect(fakeReferral.clear).toHaveBeenCalled());
+  });
+
+  it('attributes a pending code on SIGNED_IN and clears it on ignored', async () => {
+    fakeReferral.submit.mockResolvedValue('ignored');
+    await fireAuthEvent('SIGNED_IN', { user: { id: 'user-1' } });
+    await waitFor(() =>
+      expect(fakeReferral.submit).toHaveBeenCalledWith('sb-aaaaaaaaaa')
+    );
+    await waitFor(() => expect(fakeReferral.clear).toHaveBeenCalled());
+  });
+
+  it('keeps the code stored on SIGNED_IN when the outcome is retry', async () => {
+    fakeReferral.submit.mockResolvedValue('retry');
+    await fireAuthEvent('SIGNED_IN', { user: { id: 'user-1' } });
+    await waitFor(() =>
+      expect(fakeReferral.submit).toHaveBeenCalledWith('sb-aaaaaaaaaa')
+    );
+    // Give the .then() a tick to run, then assert clear never came.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fakeReferral.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not submit when no referral code is pending', async () => {
+    fakeReferral.peek.mockReturnValue(null);
+    await fireAuthEvent('SIGNED_IN', { user: { id: 'user-1' } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fakeReferral.submit).not.toHaveBeenCalled();
+    expect(fakeReferral.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not attribute on TOKEN_REFRESHED even with a pending code', async () => {
+    await fireAuthEvent('TOKEN_REFRESHED', { user: { id: 'user-1' } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fakeReferral.submit).not.toHaveBeenCalled();
+    expect(fakeReferral.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not attribute on SIGNED_OUT even with a pending code', async () => {
+    await fireAuthEvent('SIGNED_OUT', null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fakeReferral.submit).not.toHaveBeenCalled();
+    expect(fakeReferral.clear).not.toHaveBeenCalled();
   });
 });

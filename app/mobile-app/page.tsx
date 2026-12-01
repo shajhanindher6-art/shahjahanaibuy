@@ -27,7 +27,7 @@ import { WaitlistForm } from '@/components/mobile-app/waitlist-form';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Mobile app — SmartBuy AI',
+  title: 'Mobile app',
   description:
     'There is no native SmartBuy AI app in the App Store or Google Play yet, and no launch date is promised. Until there is, the website itself installs as an app on your phone.',
   alternates: {

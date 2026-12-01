@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { cookies, headers } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { SiteHeader } from '@/components/layout/site-header';
 import { SiteFooter } from '@/components/layout/site-footer';
 import { LocalizedHeading } from '@/components/i18n/localized-heading';
@@ -12,7 +13,7 @@ import { tFor } from '@/lib/i18n';
 import { isSupportedLanguage, type Language } from '@/lib/region';
 
 export const metadata: Metadata = {
-  title: 'Help Center — SmartBuy AI',
+  title: 'Help Center',
   description:
     'Answers to common SmartBuy AI questions — price alerts, Premium, accounts, prices, reviews — plus guides to the features that save you money.',
   alternates: {
@@ -70,7 +71,12 @@ const GUIDES = [
  */
 function pageLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default function HelpPage() {

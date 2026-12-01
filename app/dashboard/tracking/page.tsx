@@ -31,6 +31,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PriceTrendSparkline } from '@/components/products/price-trend-sparkline';
 import { useToast } from '@/hooks/use-toast';
@@ -254,7 +255,8 @@ export default function TrackingPage() {
                 <CardContent className="p-4">
                   <Link href={`/products/${item.product.slug}`}>
                     <div className="mb-3 h-32 overflow-hidden rounded-lg bg-muted">
-                      {item.product.imageUrl ? (
+                      {/* Phase 4 (Audit 3): render gate. */}
+                      {item.product.imageUrl && isRenderableImageUrl(item.product.imageUrl) ? (
                         <Image src={item.product.imageUrl} alt={item.product.name} width={512} height={256} className="h-full w-full object-cover" />
                       ) : (
                         <div className="flex h-full items-center justify-center">

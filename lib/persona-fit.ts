@@ -82,6 +82,7 @@ import {
   type PersonaScore,
   type PersonaVerdict,
 } from '@/services/persona-matcher';
+import type { CheapestPriceInCurrency } from '@/services/products';
 
 /** The six personas the finder offers. */
 export type UiPersonaId =
@@ -192,8 +193,17 @@ export interface PersonaFitProductInput {
   brand: string | null;
   /** Category TEXT field from the products row (may be null). */
   category: string | null;
-  /** Lowest recorded in-stock price, or null when unpriced. */
-  priceUsd: number | null;
+  /**
+   * H-06 Task 2 — FX-estimated USD comparison ("≈", the minimum
+   * `estimatedUsd` across the product's per-currency cheapest
+   * entries), or null when no estimate exists. The budget filter
+   * and the price tiebreak compare THIS, never raw prices across
+   * currencies. The per-currency original prices ride in
+   * `cheapestByCurrency` for honest rendering.
+   */
+  priceEstimateUsd: number | null;
+  /** Cheapest in-stock listing per original currency (may be empty). */
+  cheapestByCurrency: CheapestPriceInCurrency[];
   dataFreshness: string;
   /** Recorded product_attributes (empty today — 0 specs rows). */
   attributes: PersonaAttributeInput[];
@@ -205,7 +215,10 @@ export interface PersonaFitMatch {
   name: string;
   brand: string | null;
   category: string | null;
-  priceUsd: number | null;
+  /** FX-estimated USD comparison ("≈"), or null when no estimate exists. */
+  priceEstimateUsd: number | null;
+  /** Cheapest in-stock listing per original currency (may be empty). */
+  cheapestByCurrency: CheapestPriceInCurrency[];
   dataFreshness: string;
   /** Raw engine score (category + specs, specs unknown today). */
   score: PersonaScore;
@@ -297,7 +310,10 @@ export function rankPersonaMatches(
   const matches: PersonaFitMatch[] = [];
   for (const product of products) {
     if (budgetUsd !== null) {
-      if (product.priceUsd === null || product.priceUsd > budgetUsd) continue;
+      // Budget is a hard filter against the FX estimate ("≈"):
+      // no estimate when a budget is set means no comparable
+      // price, so the product is never a match.
+      if (product.priceEstimateUsd === null || product.priceEstimateUsd > budgetUsd) continue;
     }
     const score = scorePersona(persona, product.attributes ?? [], product.category);
     if (!score.categoryMatch) continue;
@@ -308,7 +324,8 @@ export function rankPersonaMatches(
       name: product.name,
       brand: product.brand,
       category: product.category,
-      priceUsd: product.priceUsd,
+      priceEstimateUsd: product.priceEstimateUsd,
+      cheapestByCurrency: product.cheapestByCurrency,
       dataFreshness: product.dataFreshness,
       score,
       verdict: specsJudged ? matchVerdict(score.scorePct) : null,
@@ -321,8 +338,8 @@ export function rankPersonaMatches(
     if (sa !== null && sb !== null && sa !== sb) return sb - sa;
     if (sa === null && sb !== null) return 1;
     if (sa !== null && sb === null) return -1;
-    const pa = a.priceUsd;
-    const pb = b.priceUsd;
+    const pa = a.priceEstimateUsd;
+    const pb = b.priceEstimateUsd;
     if (pa !== null && pb !== null && pa !== pb) return pa - pb;
     if (pa === null && pb !== null) return 1;
     if (pa !== null && pb === null) return -1;

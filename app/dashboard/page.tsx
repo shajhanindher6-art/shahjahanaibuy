@@ -48,6 +48,7 @@ import {
   formatGuestMergeSummary,
 } from '@/lib/guest-merge';
 import { DigestGrid } from '@/components/dashboard/digest-grid';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { AccuracyDashboard } from '@/components/accuracy/accuracy-dashboard';
 import { DashboardCardsSkeleton } from '@/components/ui/skeleton';
 // Section 13, Chunk F — dashboard depth cards. The watched-price
@@ -676,7 +677,8 @@ export default function DashboardPage() {
                     style={{ animationDelay: `${i * 70}ms` }}
                   >
                     <div className="mb-2 h-32 overflow-hidden rounded-lg bg-muted">
-                      {rec.product.imageUrl ? (
+                      {/* Phase 4 (Audit 3): render gate. */}
+                      {rec.product.imageUrl && isRenderableImageUrl(rec.product.imageUrl) ? (
                         <Image src={rec.product.imageUrl} alt={rec.product.name} width={512} height={256} className="h-full w-full object-cover" />
                       ) : (
                         <div className="flex h-full items-center justify-center">

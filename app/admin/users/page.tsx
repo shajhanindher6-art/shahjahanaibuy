@@ -8,7 +8,11 @@
  * Guard (server-side, never frontend-only hiding): /admin/layout.tsx
  * redirects non-admins before this page renders, and this page
  * repeats the same check itself (defense in depth) — getUser() +
- * fetchProfileRoleName() + redirect — before it reads anything.
+ * fetchProfileRoleWithPermissions() + hasAdminPermission() +
+ * redirect — before it reads anything. A role NAME of 'admin'
+ * alone is not enough: an admin-named role without '*' /
+ * 'admin:access' in its permissions JSONB is denied, exactly as
+ * in the layout and requireAdminPage().
  * The data service gets the authenticated admin id too, so
  * getAllUsers re-checks the role via assertAdminServiceAccess
  * before touching `profiles`. The API route behind the same data
@@ -32,13 +36,13 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
-import { fetchProfileRoleName } from '@/lib/admin-role';
+import { fetchProfileRoleWithPermissions, hasAdminPermission } from '@/lib/admin-role';
 import { getAllUsers } from '@/services/admin';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Users — Admin — SmartBuy AI',
+  title: 'Users — Admin',
   description: 'All registered users and their roles. Read-only. Admin only.',
   robots: {
     index: false,
@@ -91,9 +95,15 @@ export default async function AdminUsersPage({
   if (!user) redirect('/sign-in?reason=session-expired');
 
   const service = createSupabaseServiceClient();
-  if (!service) redirect('/dashboard');
-  const roleName = await fetchProfileRoleName(service, user.id);
-  if (roleName !== 'admin') redirect('/dashboard');
+  if (!service) redirect('/dashboard?reason=forbidden');
+  const role = await fetchProfileRoleWithPermissions(service, user.id);
+  if (
+    !hasAdminPermission(
+      role ? { roles: { name: role.roleName, permissions: role.permissions } } : null
+    )
+  ) {
+    redirect('/dashboard?reason=forbidden');
+  }
 
   const page = Math.max(1, Number(searchParams.page ?? 1) || 1);
   const result = await getAllUsers(service, page, 20, {

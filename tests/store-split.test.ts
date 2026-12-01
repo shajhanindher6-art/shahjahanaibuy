@@ -6,7 +6,7 @@ import { getStoresSplit } from '@/lib/stores';
 // repeats a store already shown as local.
 
 describe('getStoresSplit', () => {
-  it('PK returns Daraz + PriceOye locally, all 4 global retailers internationally', () => {
+  it('PK returns Daraz + PriceOye locally, all 5 global retailers internationally', () => {
     const { local, international, hasLocal } = getStoresSplit('PK');
     expect(hasLocal).toBe(true);
     expect(local.map((s) => s.name)).toEqual(['Daraz', 'PriceOye']);
@@ -14,6 +14,7 @@ describe('getStoresSplit', () => {
       'Amazon',
       'eBay',
       'AliExpress',
+      'DHGate',
       'Google Shopping',
     ]);
   });
@@ -25,6 +26,7 @@ describe('getStoresSplit', () => {
     expect(international.map((s) => s.name)).toEqual([
       'Amazon',
       'AliExpress',
+      'DHGate',
       'Google Shopping',
     ]);
     const allSlugs = [...local, ...international].map((s) => s.slug);
@@ -39,6 +41,7 @@ describe('getStoresSplit', () => {
       'Amazon',
       'eBay',
       'AliExpress',
+      'DHGate',
       'Google Shopping',
     ]);
   });
@@ -63,6 +66,7 @@ describe('getStoresSplit', () => {
       'Amazon',
       'eBay',
       'AliExpress',
+      'DHGate',
       'Google Shopping',
     ]);
   });
@@ -72,7 +76,7 @@ describe('getStoresSplit', () => {
       const { local, international, hasLocal } = getStoresSplit(code);
       expect(hasLocal).toBe(false);
       expect(local).toEqual([]);
-      expect(international).toHaveLength(4);
+      expect(international).toHaveLength(5);
     }
   });
 

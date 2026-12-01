@@ -15,6 +15,7 @@
  * price_history + ai_predictions rows); no DB, no network.
  */
 import { describe, expect, it } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -63,8 +64,7 @@ function makePredictionClient(opts: PredictionClientOpts) {
       }
       return chain();
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 describe('shouldShowDealScore (Section 15, B1)', () => {

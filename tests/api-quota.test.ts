@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { NextRequest } from 'next/server';
 import {
   ANONYMOUS_DAILY_QUOTA,
@@ -339,8 +340,7 @@ describe('createDurableQuotaStore (Section 15 P2-6)', () => {
   it('counts durably in the ledger and enforces the limit', async () => {
     const ledger = new FakeLedger();
     const store = createDurableQuotaStore({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      serviceClient: ledger as any,
+      serviceClient: ledger as unknown as SupabaseClient,
     });
     const now = new Date('2026-11-10T10:00:00.000Z');
     expect((await store.checkAndIncrement('key:aaaa', 2, 'free', now)).used).toBe(1);
@@ -361,8 +361,7 @@ describe('createDurableQuotaStore (Section 15 P2-6)', () => {
   it('keeps buckets independent per day in the ledger', async () => {
     const ledger = new FakeLedger();
     const store = createDurableQuotaStore({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      serviceClient: ledger as any,
+      serviceClient: ledger as unknown as SupabaseClient,
     });
     const dayOne = new Date('2026-11-10T23:59:00.000Z');
     const dayTwo = new Date('2026-11-11T00:01:00.000Z');
@@ -375,8 +374,7 @@ describe('createDurableQuotaStore (Section 15 P2-6)', () => {
     const fallback = createMemoryQuotaStore();
     const store = createDurableQuotaStore({
       fallback,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      serviceClient: failingClient as any,
+      serviceClient: failingClient as unknown as SupabaseClient,
     });
     const now = new Date('2026-11-10T10:00:00.000Z');
     // Still allowed and counted (in memory) — a missing table must

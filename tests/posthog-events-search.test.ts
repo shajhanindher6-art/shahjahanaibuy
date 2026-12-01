@@ -112,7 +112,7 @@ vi.mock('@/components/analytics/track-event', () => ({
 }));
 
 // Imported after the mocks so the page uses the fakes.
-import SearchPage from '@/app/search/page';
+import SearchPage from '@/components/search/search-page-client';
 
 const fetchMock = vi.fn();
 

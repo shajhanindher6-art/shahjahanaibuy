@@ -118,24 +118,55 @@ export async function syncSubscriptionFromStripe(
     const trialStart = sub.trial_start ? new Date(sub.trial_start * 1000).toISOString() : null;
     const trialEnd = sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null;
 
-    await supabase.from('subscriptions').upsert({
-      user_id: userId,
-      plan,
-      status: sub.status,
-      stripe_customer_id: sub.customer as string,
-      stripe_subscription_id: sub.id,
-      stripe_price_id: sub.items.data[0]?.price?.id ?? null,
-      current_period_start: currentPeriodStart,
-      current_period_end: currentPeriodEnd,
-      cancel_at_period_end: sub.cancel_at_period_end,
-      canceled_at: canceledAt,
-      ended_at: endedAt,
-      trial_start: trialStart,
-      trial_end: trialEnd,
-      quantity: sub.items.data[0]?.quantity ?? 1,
-    });
+    // N-H-01: the upsert MUST target user_id (UNIQUE, migration
+    // 009:158) — without onConflict PostgREST defaults to the PK,
+    // so every repeat event for an existing user attempted a fresh
+    // insert, hit the user_id UNIQUE violation, and the old catch
+    // below swallowed it silently (renewals/upgrades never landed
+    // locally). A failed upsert is logged loudly and THROWN so
+    // processWebhookEvent marks the event 'failed' and the route
+    // answers 500 for a Stripe retry — the same pattern
+    // processWebhookEvent already uses for the webhook_events
+    // insert.
+    const { error: upsertError } = await supabase.from('subscriptions').upsert(
+      {
+        user_id: userId,
+        plan,
+        status: sub.status,
+        stripe_customer_id: sub.customer as string,
+        stripe_subscription_id: sub.id,
+        stripe_price_id: sub.items.data[0]?.price?.id ?? null,
+        current_period_start: currentPeriodStart,
+        current_period_end: currentPeriodEnd,
+        cancel_at_period_end: sub.cancel_at_period_end,
+        canceled_at: canceledAt,
+        ended_at: endedAt,
+        trial_start: trialStart,
+        trial_end: trialEnd,
+        quantity: sub.items.data[0]?.quantity ?? 1,
+      },
+      { onConflict: 'user_id' }
+    );
+    if (upsertError) {
+      logger.error('syncSubscriptionFromStripe upsert failed', {
+        userId,
+        stripeSubscriptionId: sub.id,
+        error: upsertError.message,
+        code: (upsertError as { code?: string }).code ?? null,
+      });
+      throw new Error(
+        `Failed to sync subscription ${sub.id} for user ${userId}: ${upsertError.message}`
+      );
+    }
   } catch (err) {
+    // N-H-01: rethrow after logging — swallowing here marked the
+    // event 'processed' while the local row was never written, so
+    // a Stripe retrieve failure lost the subscription just as
+    // silently as the old upsert failure. Throwing lets
+    // processWebhookEvent stamp the event 'failed' and the route
+    // answer 500, so Stripe retries and the retry reprocesses it.
     logger.error('syncSubscriptionFromStripe failed', { error: String(err) });
+    throw err;
   }
 }
 

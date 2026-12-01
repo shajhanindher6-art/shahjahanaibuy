@@ -63,7 +63,7 @@ vi.mock('@/services/notification-dispatch', () => ({
 import { POST as digestPOST } from '@/app/api/v1/notifications/digest/route';
 import { POST as processPOST } from '@/app/api/v1/notifications/process/route';
 
-const CRON_SECRET = 'test-cron-secret';
+const CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
 
 let ipCounter = 0;
 function authedRequest(path: string) {

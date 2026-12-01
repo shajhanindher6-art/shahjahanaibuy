@@ -23,7 +23,7 @@ import { requireAdminPage } from '@/lib/admin-page-guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Verify specs — Admin — SmartBuy AI',
+  title: 'Verify specs — Admin',
   description: 'Verify and correct a catalog product’s recorded specs. Admin only.',
   robots: {
     index: false,
@@ -38,7 +38,7 @@ export default async function AdminProductSpecsPage({
 }) {
   // Final 100%, F-P1-62 — per-page server-side admin re-check
   // (the layout guard alone is not the only check anymore).
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const service = createSupabaseServiceClient();
 
   if (!service) {
@@ -53,10 +53,10 @@ export default async function AdminProductSpecsPage({
     );
   }
 
-  const { product } = await getAdminProductById(service, params.id);
+  const { product } = await getAdminProductById(service, params.id, { adminUserId: adminId });
   if (!product) notFound();
 
-  const view = await listProductSpecsForAdmin(service, params.id, product.category);
+  const view = await listProductSpecsForAdmin(service, params.id, product.category, { adminUserId: adminId });
 
   return (
     <main className="container mx-auto max-w-4xl px-4 py-12">

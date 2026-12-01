@@ -5,11 +5,25 @@ import { LocalizedHeading } from '@/components/i18n/localized-heading';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy — SmartBuy AI',
+  title: 'Privacy Policy',
   description:
     'SmartBuy AI Privacy Policy (draft for owner review): what is collected, how it is used, and what stays on your own device.',
   alternates: {
     canonical: `${appConfig.url}/privacy`,
+  },
+  openGraph: {
+    title: 'Privacy Policy — SmartBuy AI',
+    description:
+      'SmartBuy AI Privacy Policy (draft for owner review): what is collected, how it is used, and what stays on your own device.',
+    url: `${appConfig.url}/privacy`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Privacy Policy — SmartBuy AI',
+    description:
+      'SmartBuy AI Privacy Policy (draft for owner review): what is collected, how it is used, and what stays on your own device.',
   },
 };
 

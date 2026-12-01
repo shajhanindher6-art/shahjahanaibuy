@@ -32,6 +32,20 @@ import {
   buildTaxonomyMetadata,
 } from '@/lib/brand-category-seo';
 import { getCategoryPageData } from '@/lib/brand-category-seo-server';
+import { getTaxonomySlugsForStaticParams } from '@/lib/static-params';
+
+// SEO Batch 2 (M-10): same bounded generateStaticParams pattern
+// as /products/[slug] (see that file) — top 500 by updated_at,
+// fail-open to [], dynamicParams = true, force-dynamic so the
+// params render on demand from the live catalog.
+export const dynamic = 'force-dynamic';
+export const dynamicParams = true;
+
+export async function generateStaticParams(): Promise<
+  Array<{ slug: string }>
+> {
+  return getTaxonomySlugsForStaticParams('category');
+}
 
 export async function generateMetadata({
   params,

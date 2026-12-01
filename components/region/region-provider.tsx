@@ -103,6 +103,12 @@ import {
   type Language,
   type Region,
 } from '@/lib/region';
+import {
+  isLocaleLoaded,
+  loadLocale,
+  registerDictionary,
+  type DictKey,
+} from '@/lib/i18n';
 
 const COOKIE_NAME = 'sb-country';
 const COOKIE_LANGUAGE = 'sb-language';
@@ -130,6 +136,12 @@ export interface RegionContextValue {
   setLanguage: (language: Language) => void;
   bannerVisible: boolean;
   dismissBanner: () => void;
+  /**
+   * Phase 5.5 Task C (i18n Option A): increments when a locale
+   * chunk finishes loading, so tFor() consumers re-render with the
+   * new strings. Internal re-render trigger — not a language value.
+   */
+  localeVersion: number;
 }
 
 const RegionContext = createContext<RegionContextValue | null>(null);
@@ -202,6 +214,17 @@ export interface RegionProviderProps {
   /** Server-resolved initial UI language (from sb-language cookie). */
   initialLanguage?: Language | null;
   /**
+   * Phase 5.5 Task C (i18n Option A): the dictionary the server
+   * loaded for initialLanguage (the root layout awaits
+   * loadServerLocale()). Seeded into the lib/i18n registry in the
+   * useState initializer below — before any child renders — so the
+   * client's first render uses exactly the strings the server
+   * rendered (no flicker, no hydration mismatch). Without it the
+   * client would render the English fallback until the locale
+   * chunk arrives.
+   */
+  initialDictionary?: Record<DictKey, string> | null;
+  /**
    * How initialCountryCode was resolved: 'saved' for a cookie,
    * 'detected' for a geo header (banner may show for the latter).
    * Defaults to 'saved' when an initial country code is given.
@@ -213,8 +236,27 @@ export function RegionProvider({
   children,
   initialCountryCode = null,
   initialLanguage = null,
+  initialDictionary = null,
   initialSource,
 }: RegionProviderProps) {
+  // Phase 5.5 Task C (i18n Option A): seed the lib/i18n registry
+  // with the server-loaded dictionary. A lazy useState initializer
+  // is the render-phase slot for this: it runs during the first
+  // render on both server and client, before any child renders, and
+  // registerDictionary() is idempotent, so StrictMode's double
+  // invoke is harmless. Without this seed the client would hydrate
+  // with the English fallback while the server rendered the
+  // resolved language.
+  useState(() => {
+    if (initialLanguage && initialDictionary) {
+      registerDictionary(initialLanguage, initialDictionary);
+    }
+    return null;
+  });
+  // Locale-load generation: bumped when the active language's chunk
+  // finishes loading, so tFor() consumers re-render with the new
+  // strings (the context value below carries it).
+  const [localeVersion, setLocaleVersion] = useState(0);
   // Server-resolved initials are pure (props only, no document
   // access), so server and client first renders match exactly.
   const serverRegion = getRegionByCountry(initialCountryCode) ?? FALLBACK_REGION;
@@ -375,6 +417,26 @@ export function RegionProvider({
     }
   }, [language]);
 
+  // Phase 5.5 Task C (i18n Option A): load the active language's
+  // dictionary chunk on change (a manual switch, or a late client
+  // detection). Until the chunk arrives, tFor() renders the English
+  // fallback for that language; when the load resolves, the version
+  // bump re-renders every consumer with the real strings. A chunk
+  // that fails to load resolves to English inside loadLocale() and
+  // never throws, so this effect cannot crash the page. Skipped
+  // when the locale is already loaded — the common case, since the
+  // server-resolved first paint is seeded from initialDictionary.
+  useEffect(() => {
+    if (isLocaleLoaded(language)) return;
+    let cancelled = false;
+    void loadLocale(language).then(() => {
+      if (!cancelled) setLocaleVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
+
   const setCountry = useCallback((code: string) => {
     const next = resolveRegion(code);
     setRegion(next);
@@ -411,8 +473,9 @@ export function RegionProvider({
       setLanguage,
       bannerVisible,
       dismissBanner,
+      localeVersion,
     }),
-    [region, detectedCountryCode, source, language, setCountry, setLanguage, bannerVisible, dismissBanner]
+    [region, detectedCountryCode, source, language, setCountry, setLanguage, bannerVisible, dismissBanner, localeVersion]
   );
 
   return <RegionContext.Provider value={value}>{children}</RegionContext.Provider>;

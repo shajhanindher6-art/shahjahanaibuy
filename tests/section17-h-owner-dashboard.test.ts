@@ -130,7 +130,9 @@ describe('owner dashboard wiring', () => {
   it('layout enforces the admin-only guard (same pattern as /admin)', () => {
     const src = readSource('app/owner/layout.tsx');
     expect(src).toContain("redirect('/sign-in?reason=session-expired')");
-    expect(src).toContain("redirect('/dashboard')");
+    // Auth audit B13 (verifier D3): non-admin owner visits carry
+    // ?reason=forbidden, like every other admin guard.
+    expect(src).toContain("redirect('/dashboard?reason=forbidden')");
     // Section 18, Phase 0 (audit §1 #1): the role is resolved via
     // fetchProfileRoleName (role_id → roles.name) — the old
     // `.select('role')` read a column that does not exist in the

@@ -13,6 +13,7 @@
  * what it will read from.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { NextRequest } from 'next/server';
 import { getPastDigests } from '@/services/notifications';
 
@@ -94,8 +95,7 @@ function makeFakeClient() {
       };
       return chain;
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 vi.mock('@/lib/supabase/server', () => ({

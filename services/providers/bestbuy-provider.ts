@@ -1,7 +1,13 @@
 import { env } from '@/lib/config/env';
 import { logger } from '@/lib/config/logger';
 import { validateGtin } from '@/lib/gtin';
-import { ProviderFetchError, ProviderNotConfiguredError } from './errors';
+import { validateMerchantUrl } from '@/lib/verification/merchant-url';
+import { validateMerchantSku } from '@/lib/verification/merchant-sku';
+import { ProviderFetchError, ProviderNotConfiguredError, ProviderRateLimitedError } from './errors';
+import {
+  validateBestBuyFetchEnvelope,
+  validateBestBuySearchEnvelope,
+} from '@/services/bestbuy-validation';
 import type {
   DataProvider,
   ProviderFetchRequest,
@@ -215,13 +221,24 @@ function toRawProduct(item: unknown): RawProductData | null {
   const sku = typeof row.sku === 'string' || typeof row.sku === 'number' ? String(row.sku).trim() : '';
   const name = asNonEmptyString(row.name);
   if (sku === '' || !name) return null;
+  // Phase 2 — a non-numeric SKU from the Best Buy API is a malformed
+  // row, not a listing: skip it rather than storing a bad merchant SKU.
+  if (!validateMerchantSku('bestbuy', sku).valid) return null;
 
   const priceRestriction = asNonEmptyString(row.priceRestriction);
   const salePrice = asFiniteNonNegativeNumber(row.salePrice);
   const regularPrice = asFiniteNonNegativeNumber(row.regularPrice);
+  // Phase 5.5 (Task E) — a zero price is not a price anyone
+  // observed: treat a zero sale/regular price as "no price on
+  // that leg" so the list price is the fallback, and drop a row
+  // with no positive price at all. A $0 row can never pass the
+  // gate's current-price leg, and linking it would fetch a $0
+  // price on every refresh.
+  const sale = salePrice !== null && salePrice > 0 ? salePrice : null;
+  const regular = regularPrice !== null && regularPrice > 0 ? regularPrice : null;
   // Restricted sale price must not be shown as the sale price:
   // fall back to the list price; without one there is no honest price.
-  const price = priceRestriction !== null ? regularPrice : salePrice ?? regularPrice;
+  const price = priceRestriction !== null ? regular : sale ?? regular;
   if (price === null) return null;
 
   const onlineAvailability = asBoolean(row.onlineAvailability);
@@ -277,7 +294,15 @@ function toRawProduct(item: unknown): RawProductData | null {
   const images = extractImages(row);
   if (images) product.images = images;
   const url = asNonEmptyString(row.url);
-  if (url) product.url = url;
+  // Phase 2 — a URL that is not a Best Buy product page (wrong host
+  // or a search page) is dropped, never stored as the listing link.
+  if (url) {
+    if (validateMerchantUrl('bestbuy', url).valid) {
+      product.url = url;
+    } else {
+      logger.warn('bestbuy: dropping off-host product URL', { sku });
+    }
+  }
   const specs = extractSpecs(row.details);
   if (specs) product.specs = specs;
   return product;
@@ -318,8 +343,9 @@ export class BestBuyProvider implements DataProvider {
    * 10s timeout. Returns the parsed JSON body. HTTP ≠ 200, a
    * network throw, malformed JSON and oversize bodies all become
    * ProviderFetchError — except a fetch 404, which is "SKU not
-   * found" and returns null to the caller. The request URL (which
-   * carries the key in its query string) is NEVER logged.
+   * found" and returns null to the caller, and 403/429, which are
+   * rate limits (never retried). The request URL (which carries
+   * the key in its query string) is NEVER logged.
    */
   private async callBestBuy(url: string, op: string): Promise<unknown | null> {
     const fetchFn = this.resolveFetch();
@@ -338,6 +364,25 @@ export class BestBuyProvider implements DataProvider {
       // Over-limit answers 403 (terms: 5 calls/second, 50,000/day);
       // a bad key also answers 403 — either way the key is never logged.
       logger.warn('bestbuy: request failed', { op, status: response.status });
+      // Phase 2 — a 403 is never retried: whether the daily limit
+      // is hit or the key is bad, an immediate retry cannot succeed
+      // (and a retry against a hit limit burns further calls).
+      if (response.status === 403) {
+        throw new ProviderRateLimitedError(
+          'bestbuy',
+          'Best Buy request forbidden (HTTP 403): daily call limit reached or API key invalid — not retried'
+        );
+      }
+      // Phase 4 (G1) — a 429 is a rate limit too: it used to fall
+      // through to ProviderFetchError, which the call guard treats
+      // as TRANSIENT (retried 3x) — retrying a limit cannot
+      // succeed and burns further calls. Map it like the 403.
+      if (response.status === 429) {
+        throw new ProviderRateLimitedError(
+          'bestbuy',
+          'Best Buy request rate-limited (HTTP 429): daily call limit reached — not retried'
+        );
+      }
       throw new ProviderFetchError('bestbuy', `Best Buy request failed (HTTP ${response.status})`);
     }
     let text: string;
@@ -376,17 +421,29 @@ export class BestBuyProvider implements DataProvider {
     const clampedLimit = Math.min(Math.max(limit, 1), BESTBUY_SEARCH_PAGE_SIZE);
     const url = this.buildSearchUrl(attributeQuery, clampedLimit, apiKey);
     const data = await this.callBestBuy(url, 'search');
-    if (!data || typeof data !== 'object') {
-      throw new ProviderFetchError('bestbuy', 'Best Buy request failed (search): response was not JSON');
+    const envelope = validateBestBuySearchEnvelope(data);
+    if (!envelope.ok) {
+      throw new ProviderFetchError('bestbuy', `Best Buy request failed (search): ${envelope.reason}`);
     }
-    const products = (data as Record<string, unknown>).products;
-    if (!Array.isArray(products)) {
-      throw new ProviderFetchError('bestbuy', 'Best Buy request failed (search): response has no products list');
-    }
+    const products = envelope.products;
     const mapped: RawProductData[] = [];
+    // Phase 4 (G1) — count rows dropped by toRawProduct. A search
+    // that returns rows but maps none used to look identical to a
+    // genuine "no match" (the link step records skipped-no-match
+    // either way). The count is logged so a systematically
+    // malformed feed is visible instead of silent.
+    let dropped = 0;
     for (const item of products) {
       const product = toRawProduct(item);
       if (product) mapped.push(product);
+      else dropped += 1;
+    }
+    if (dropped > 0) {
+      logger.warn('bestbuy: dropped unmappable rows from search response', {
+        op: 'search',
+        dropped,
+        total: products.length,
+      });
     }
     return mapped;
   }
@@ -450,13 +507,14 @@ export class BestBuyProvider implements DataProvider {
     url.searchParams.set('apiKey', apiKey);
     const data = await this.callBestBuy(url.toString(), 'fetch');
     if (data === null) return null;
-    if (!data || typeof data !== 'object') {
-      throw new ProviderFetchError('bestbuy', 'Best Buy request failed (fetch): response was not JSON');
+    const envelope = validateBestBuyFetchEnvelope(data);
+    if (!envelope.ok) {
+      throw new ProviderFetchError('bestbuy', `Best Buy request failed (fetch): ${envelope.reason}`);
     }
     // The single-item endpoint returns the product object; tolerate
-    // a wrapped `{ products: [...] }` shape defensively.
-    const body = data as Record<string, unknown>;
-    const item = Array.isArray(body.products) ? body.products[0] : data;
-    return toRawProduct(item);
+    // a wrapped `{ products: [...] }` shape defensively (an empty
+    // wrap is not-found, not an error — the envelope already
+    // rejected a malformed wrap above).
+    return toRawProduct(envelope.item);
   }
 }

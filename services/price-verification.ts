@@ -17,6 +17,10 @@ import { INTAKE_SOURCE, EBAY_INTAKE_SOURCE } from '@/lib/intake-sources';
 import { STALE_PRICE_DAYS, getPriceAgeDays } from '@/lib/price-freshness';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
+import {
+  assessVerificationReadiness,
+  type VerificationGateInput,
+} from '@/lib/verification/verification-gate';
 
 /** Migration 045 CHECK values for products.status. */
 export const PRODUCT_STATUSES = ['pending', 'published', 'rejected'] as const;
@@ -44,6 +48,25 @@ export function normalizePriceVerificationStatus(
     : 'unverified';
 }
 
+/**
+ * Phase 4 (Audit 2, item 5) — a price SOURCE read back from a row
+ * is one of the three DB-legal values, or UNKNOWN (undefined).
+ * The old read-side code defaulted ANY other value — NULL, a typo,
+ * or a NEW enum value written after an extension — to
+ * 'manual-intake', i.e. it asserted "manually entered, not checked
+ * live" for a price that might be a genuinely API-verified Best Buy
+ * price. An unknown source must display as unknown ('not recorded'
+ * in admin UI), never as a fabricated provenance. Unlike the status
+ * above, there is no safe default here: 'manual-intake' is a
+ * positive claim about how the price arrived, so absence is the
+ * only honest answer.
+ */
+export function normalizePriceSource(value: unknown): PriceSource | undefined {
+  return value === 'manual-intake' || value === 'ebay-browse-api' || value === 'merchant-feed'
+    ? value
+    : undefined;
+}
+
 /** Same fail-open read for the publish gate: a row that predates
  *  migration 045 was already public, so it reads as 'published'. */
 export function normalizeProductStatus(value: unknown): ProductStatus {
@@ -54,8 +77,14 @@ export function normalizeProductStatus(value: unknown): ProductStatus {
 
 /**
  * Verification facts for a price entering the catalog at intake
- * time, by provenance. The intake route stamps exactly these
- * values on BOTH the products rollup and the merchant_products
+ * time, by provenance. PURE MAPPING ONLY — since Phase 5 WS1
+ * (C1) the intake approve route NO LONGER calls this to stamp
+ * rows: approve inserts UNVERIFIED and only the 9-point gate
+ * (`markProductVerified`, run on the live rows after insert, for
+ * an eligible signed preview binding) may confer 'verified'.
+ * This function is retained for the pure mapping + the existing
+ * unit tests that pin it; do NOT re-wire it into any write path.
+ * The intake route stamps exactly these values on BOTH the products rollup and the merchant_products
  * row it inserts:
  *  - 'manual-intake': typed in by an admin, never fetched —
  *    'unverified', no verified_at. The UI renders this as
@@ -65,9 +94,11 @@ export function normalizeProductStatus(value: unknown): ProductStatus {
  *    fetch time (Sections 21–25, Stage D, R2: stamping the
  *    approve time used to claim the price was checked at approve
  *    time, when the check happened at preview). When the preview
- *    time was not carried into the approve call, verified_at is
- *    null — "verified, check time not recorded" — never the
- *    approve time.
+ *    time was not carried into the approve call, the row is
+ *    'unverified' with verified_at null — a verified stamp with
+ *    no check date is a dateless claim that only ages out on a
+ *    later refresh (Phase 4 security fix C1: never 'verified'
+ *    without a timestamp).
  * Any other source is rejected by the caller (the intake route
  * already rejects unknown sources); this function throws so a
  * new source cannot silently slip in as verified.
@@ -81,6 +112,18 @@ export function priceVerificationForIntakeSource(
   priceVerifiedAt: string | null;
 } {
   if (source === EBAY_INTAKE_SOURCE) {
+    // Phase 4 (security, C1): no check date, no verified stamp.
+    // A null verifiedAt means the preview time was not carried
+    // into the approve call — the price was never shown to be
+    // checked, so it must read 'unverified' until a real refresh
+    // verifies it.
+    if (verifiedAt === null) {
+      return {
+        priceVerificationStatus: 'unverified',
+        priceSource: 'ebay-browse-api',
+        priceVerifiedAt: null,
+      };
+    }
     return {
       priceVerificationStatus: 'verified',
       priceSource: 'ebay-browse-api',
@@ -209,6 +252,251 @@ export interface MarkProductVerifiedResult {
   error?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3 — the 9-point verification gate ON the write path.
+//
+// `markProductVerified` used to stamp on two facts alone: a
+// parseable time and a non-manual source. A product could be
+// stamped verified with a wrong-host URL, a malformed SKU, an
+// assumed currency or a price nobody observed recently. The gate
+// (lib/verification/verification-gate.ts, Phase 2) now runs inside
+// the write path: the loader below assembles the gate input from
+// the live rows — the product row (identity, GTIN, image), the
+// LATEST merchant listing (URL, SKU, price, currency, observation
+// time) and its retailer slug — and the stamp is written only when
+// every required leg passes.
+//
+// Fail-closed, in order:
+//  - no product row → refuse (a stamp for a missing product is
+//    meaningless);
+//  - no merchant listing row → refuse (no genuine listing to
+//    verify against);
+//  - any required leg failing → refuse, naming the missing legs;
+//  - a gate READ failing on a missing column/table (045/055
+//    unapplied) → columnsMissing, exactly like the stamp itself;
+//  - any other read failure → refuse with the read error, never
+//    a stamp.
+// The gate reads use only select/eq/is + await (no order/limit/
+// maybeSingle), so the existing test fakes keep working.
+// ---------------------------------------------------------------------------
+
+interface GateLoadResult {
+  ready: boolean;
+  missingLegs: string[];
+  columnsMissing: boolean;
+  error?: string;
+  /** merchant_id of the listing the gate validated (H5) — the row the stamp re-stamps. */
+  listingMerchantId?: string | null;
+}
+
+type GateRow = Record<string, unknown>;
+
+/** Parse a timestamp to ms, or null when it is not a parseable time. */
+function observedMs(value: unknown): number | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+async function loadGateInput(
+  supabase: AnySupabaseClient,
+  productId: string,
+  evidence: LiveVerificationEvidence
+): Promise<
+  | {
+      ok: true;
+      input: VerificationGateInput;
+      /** merchant_id of the listing the gate validated — the row the stamp re-stamps (H5). */
+      listingMerchantId: string | null;
+    }
+  | { ok: false; columnsMissing: boolean; error: string }
+> {
+  const fail = (error: string) => ({ ok: false as const, columnsMissing: false, error });
+  const missing = () => ({ ok: false as const, columnsMissing: true, error: '' });
+
+  // Product row — identity, GTIN, image.
+  const { data: productRows, error: productError } = (await supabase
+    .from('products')
+    .select('id, name, brand, gtin, image_url')
+    .eq('id', productId)) as unknown as {
+    data: GateRow[] | null;
+    error: { code?: string; message: string } | null;
+  };
+  if (productError) {
+    if (isMissingColumnOrTableError(productError)) return missing();
+    return fail(`Verification gate read failed (products): ${productError.message}`);
+  }
+  const product = (productRows ?? [])[0];
+  if (!product) {
+    return fail('Verification gate: product not found — refusing to stamp.');
+  }
+
+  // Model number — best-effort only: the column exists only after
+  // migration 055, and a 42703 here must never fail the gate (the
+  // model leg is a warning, not a blocker). Any failure reads as
+  // "no model number recorded".
+  let modelNumber: string | null = null;
+  try {
+    const { data: modelRows } = (await supabase
+      .from('products')
+      .select('model_number')
+      .eq('id', productId)) as unknown as {
+      data: GateRow[] | null;
+      error: { code?: string; message: string } | null;
+    };
+    const raw = (modelRows ?? [])[0]?.model_number;
+    modelNumber = typeof raw === 'string' && raw.trim() !== '' ? raw : null;
+  } catch {
+    modelNumber = null;
+  }
+
+  // Latest merchant listing — the listing the stamp verifies.
+  // All rows for the product are read and the freshest is picked
+  // in code (a product has one row per merchant; no order/limit
+  // needed, which keeps the test fakes working). Soft-deleted
+  // rows are filtered in code with a loose null check: a row
+  // with no deleted_at field at all (the DB default is null)
+  // counts as not-deleted, so a listing written without the
+  // field is never silently invisible to the gate.
+  const { data: listingRows, error: listingError } = (await supabase
+    .from('merchant_products')
+    .select(
+      'merchant_id, merchant_sku, price, currency_id, url, updated_at, last_synced_at, price_source, deleted_at'
+    )
+    .eq('product_id', productId)) as unknown as {
+    data: GateRow[] | null;
+    error: { code?: string; message: string } | null;
+  };
+  if (listingError) {
+    if (isMissingColumnOrTableError(listingError)) return missing();
+    return fail(`Verification gate read failed (merchant_products): ${listingError.message}`);
+  }
+  const listings = ((listingRows ?? []).filter((row) => row.deleted_at == null)).slice();
+  listings.sort((a, b) => {
+    // Phase 4 (security, H1): recency is the last FETCH, not the
+    // last write — last_synced_at first, updated_at only as a
+    // tie-break for rows that predate the sync column.
+    const ta =
+      observedMs(a.last_synced_at) ?? observedMs(a.updated_at) ?? 0;
+    const tb =
+      observedMs(b.last_synced_at) ?? observedMs(b.updated_at) ?? 0;
+    return tb - ta;
+  });
+  const listing = listings[0];
+  if (!listing) {
+    return fail('Verification gate: no merchant listing row — refusing to stamp.');
+  }
+
+  // Phase 4 (security, H2): the gate reads the listing row's OWN
+  // price_source — it never trusts the caller-asserted evidence
+  // source. A null/unknown source, or a source that disagrees
+  // with the caller's evidence, refuses the stamp: a manually
+  // typed price must never pass as a merchant-feed price.
+  const rowSource =
+    typeof listing.price_source === 'string' ? listing.price_source : null;
+  if (rowSource === null || !PRICE_SOURCES.includes(rowSource as PriceSource)) {
+    return fail(
+      'Verification gate: merchant listing has no recorded price source — refusing to stamp.'
+    );
+  }
+  if (rowSource !== evidence.source) {
+    return fail(
+      `Verification gate: listing price source (${rowSource}) disagrees with the refresh source (${evidence.source}) — refusing to stamp.`
+    );
+  }
+
+  // Retailer slug + currency code for the listing.
+  const { data: merchantRows, error: merchantError } = (await supabase
+    .from('merchants')
+    .select('slug')
+    .eq('id', listing.merchant_id)) as unknown as {
+    data: GateRow[] | null;
+    error: { code?: string; message: string } | null;
+  };
+  if (merchantError) {
+    if (isMissingColumnOrTableError(merchantError)) return missing();
+    return fail(`Verification gate read failed (merchants): ${merchantError.message}`);
+  }
+  const retailerSlug =
+    typeof (merchantRows ?? [])[0]?.slug === 'string'
+      ? String((merchantRows ?? [])[0]?.slug)
+      : null;
+
+  let currency: string | null = null;
+  if (listing.currency_id) {
+    const { data: currencyRows, error: currencyError } = (await supabase
+      .from('currencies')
+      .select('code')
+      .eq('id', listing.currency_id)) as unknown as {
+      data: GateRow[] | null;
+      error: { code?: string; message: string } | null;
+    };
+    if (currencyError) {
+      if (isMissingColumnOrTableError(currencyError)) return missing();
+      return fail(`Verification gate read failed (currencies): ${currencyError.message}`);
+    }
+    const raw = (currencyRows ?? [])[0]?.code;
+    currency = typeof raw === 'string' && raw.trim() !== '' ? raw : null;
+  }
+
+  const price =
+    typeof listing.price === 'number'
+      ? listing.price
+      : Number.parseFloat(String(listing.price ?? ''));
+  const input: VerificationGateInput = {
+    name: typeof product.name === 'string' ? product.name : null,
+    brand: typeof product.brand === 'string' ? product.brand : null,
+    modelNumber,
+    gtin: typeof product.gtin === 'string' ? product.gtin : null,
+    // Phase 4 (security, H2): the source is the listing row's
+    // own recorded price_source, cross-checked against the
+    // caller's evidence above — never the caller-asserted value.
+    source: rowSource as PriceSource,
+    retailerSlug,
+    url: typeof listing.url === 'string' ? listing.url : null,
+    sku: typeof listing.merchant_sku === 'string' ? listing.merchant_sku : null,
+    price: Number.isFinite(price) ? price : null,
+    // Phase 4 (security, H1): the observation time is the last
+    // FETCH (last_synced_at), never the last write. updated_at is
+    // rewritten by a DB trigger on ANY update (migration 005), so
+    // reading it as an observation let a row touch re-stamp a
+    // 30-day-old price as verified. last_synced_at is set only by
+    // real fetch legs (eBay refresh, G2 writer). A null sync time
+    // means the price was never observed — the current-price leg
+    // then refuses, correctly.
+    priceObservedAt:
+      typeof listing.last_synced_at === 'string' ? listing.last_synced_at : null,
+    currency,
+    verifiedAt: evidence.verifiedAt,
+    imageUrl: typeof product.image_url === 'string' ? product.image_url : null,
+  };
+  return {
+    ok: true,
+    input,
+    listingMerchantId:
+      typeof listing.merchant_id === 'string' ? listing.merchant_id : null,
+  };
+}
+
+async function assessVerificationGate(
+  supabase: AnySupabaseClient,
+  productId: string,
+  evidence: LiveVerificationEvidence
+): Promise<GateLoadResult> {
+  const loaded = await loadGateInput(supabase, productId, evidence);
+  if (!loaded.ok) {
+    if (loaded.columnsMissing) return { ready: false, missingLegs: [], columnsMissing: true };
+    return { ready: false, missingLegs: [], columnsMissing: false, error: loaded.error };
+  }
+  const result = assessVerificationReadiness(loaded.input);
+  return {
+    ready: result.ready,
+    missingLegs: result.missingLegs,
+    columnsMissing: false,
+    listingMerchantId: loaded.listingMerchantId,
+  };
+}
+
 export async function markProductVerified(
   supabase: AnySupabaseClient,
   productId: string,
@@ -229,6 +517,23 @@ export async function markProductVerified(
       error: 'Refusing to stamp verified: manual-intake is never a verification.',
     };
   }
+  // Phase 3 — the 9-point gate runs on the write path: no stamp
+  // unless every required leg passes. A refused stamp is reported
+  // in `error` (naming the missing legs) and never throws — the
+  // callers treat it as best-effort bookkeeping, exactly like a
+  // columnsMissing result.
+  const gate = await assessVerificationGate(supabase, productId, evidence);
+  if (gate.columnsMissing) {
+    return { updated: false, columnsMissing: true };
+  }
+  if (!gate.ready) {
+    const reason = gate.error ?? `Verification gate not ready: ${gate.missingLegs.join(', ')}`;
+    logger.warn('markProductVerified: verification gate not ready, refusing stamp', {
+      productId,
+      missingLegs: gate.missingLegs,
+    });
+    return { updated: false, columnsMissing: false, error: reason };
+  }
   try {
     const { error } = await supabase
       .from('products')
@@ -246,6 +551,30 @@ export async function markProductVerified(
         error: error.message,
       });
       return { updated: false, columnsMissing: false, error: error.message };
+    }
+    // Phase 4 (security, H5) — the gate passed, so the LISTING
+    // row it validated is re-stamped too. The public read path
+    // surfaces the row's status (services/commerce.ts), so the
+    // row and the rollup must agree: only this function confers
+    // 'verified' on either. Best-effort: a failed row re-stamp
+    // is logged and never un-does the rollup stamp (the next
+    // refresh re-runs the gate and re-stamps the row).
+    if (gate.listingMerchantId) {
+      const { error: rowError } = await supabase
+        .from('merchant_products')
+        .update({
+          price_verification_status: 'verified',
+          price_verified_at: new Date(checkedAt).toISOString(),
+        })
+        .eq('product_id', productId)
+        .eq('merchant_id', gate.listingMerchantId);
+      if (rowError) {
+        logger.warn('markProductVerified: merchant row re-stamp failed', {
+          productId,
+          merchantId: gate.listingMerchantId,
+          error: rowError.message,
+        });
+      }
     }
     return { updated: true, columnsMissing: false };
   } catch (err) {

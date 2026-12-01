@@ -11,7 +11,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { apiSuccess, badRequest, internalError } from '@/lib/api/responses';
-import { logApiRequest, requireAuth, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
+import { logApiRequest, requireAuth, requireVerifiedEmail, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { checkCsrfOrigin } from '@/lib/api/csrf';
 import { logApiError } from '@/lib/api/error-logging';
 import { validateBody } from '@/lib/api/validation';
@@ -91,7 +91,9 @@ export async function POST(request: NextRequest) {
   const csrf = checkCsrfOrigin(request);
   if (csrf) return csrf;
 
-  const auth = await requireAuth(request);
+  // Instant signup: a plan change / cancel is a financial action,
+  // so it needs a confirmed email, not just a session.
+  const auth = await requireVerifiedEmail(request);
   if ('error' in auth) return auth.error;
 
   try {

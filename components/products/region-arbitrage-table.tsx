@@ -49,7 +49,7 @@ interface ArbitrageRow {
   landedUsd: number;
   landedLocal: number;
   storeName: string;
-  storeUrl: string;
+  storeUrl: string | null;
   storeKind: 'local' | 'global';
 }
 
@@ -151,7 +151,11 @@ export function RegionArbitrageTable({
         landedUsd,
         landedLocal,
         storeName: first ? first.name : 'Store search',
-        storeUrl: first ? buildStoreSearchUrl(first, productName) : '#',
+        // No-store hardening: null instead of href="#" — a missing store
+        // renders as non-interactive text below, never a fake link.
+        // Currently unreachable: getStoresForCountry always returns
+        // >= 1 store via its GLOBAL_STORES fallback.
+        storeUrl: first ? buildStoreSearchUrl(first, productName) : null,
         storeKind: stores.kind,
       });
     }
@@ -167,7 +171,9 @@ export function RegionArbitrageTable({
   const [transformedUrls, setTransformedUrls] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!affiliateEnabled) return;
-    const urls = rows.map((r) => r.storeUrl).filter((u) => u && u !== '#');
+    // '#' fallback removed (Task 4): storeUrl is now null when no store
+    // exists, so only nulls are filtered out of the transform batch.
+    const urls = rows.map((r) => r.storeUrl).filter((u): u is string => u !== null);
     if (urls.length === 0) return;
     let cancelled = false;
     const TRANSFORM_BATCH_SIZE = 20;
@@ -304,21 +310,21 @@ export function RegionArbitrageTable({
                     </div>
                   </td>
                   <td className="py-2">
-                    <a
-                      href={
-                        row.storeUrl === '#'
-                          ? '#'
-                          : buildGoUrl(transformedUrls[row.storeUrl] ?? row.storeUrl, {
-                              productSlug: productSlug ?? null,
-                              merchantName: row.storeName,
-                            })
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline underline-offset-2"
-                    >
-                      Search on {row.storeName}
-                    </a>
+                    {row.storeUrl !== null ? (
+                      <a
+                        href={buildGoUrl(transformedUrls[row.storeUrl] ?? row.storeUrl, {
+                          productSlug: productSlug ?? null,
+                          merchantName: row.storeName,
+                        })}
+                        target="_blank"
+                        rel="nofollow sponsored noopener noreferrer"
+                        className="underline underline-offset-2"
+                      >
+                        Search on {row.storeName}
+                      </a>
+                    ) : (
+                      <span className="text-muted-foreground">No store in this region</span>
+                    )}
                     <div className="text-xs text-muted-foreground">
                       {row.storeKind === 'global' ? 'Global retailer search' : 'Local store search'}
                     </div>

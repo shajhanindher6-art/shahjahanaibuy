@@ -9,6 +9,7 @@ import { apiSuccess, badRequest, internalError } from '@/lib/api/responses';
 import { logApiRequest, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { logApiError } from '@/lib/api/error-logging';
 import { getCachedComparison } from '@/services/ai-comparison';
+import { validateBody, comparisonSchema } from '@/lib/api/validation';
 import {
   buildGeoAffiliateUrl,
   isGeoAffiliateEnabled,
@@ -29,8 +30,17 @@ export async function POST(request: NextRequest) {
   if (limited) return limited;
 
   try {
-    const body = await request.json();
-    const { productIds } = body ?? {};
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). Malformed
+    // JSON now 400s instead of 500ing from the bare request.json();
+    // the route's own 2–5 check below keeps its message (the schema
+    // caps at 10, looser on purpose).
+    const body = await request.json().catch(() => null);
+    const validation = validateBody(comparisonSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const { productIds } = validation.data;
 
     if (
       !Array.isArray(productIds) ||

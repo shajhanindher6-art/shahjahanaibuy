@@ -11,7 +11,7 @@
 import type { NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { apiSuccess, badRequest, internalError, serviceUnavailable } from '@/lib/api/responses';
-import { logApiRequest, requireAuth, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
+import { logApiRequest, requireVerifiedEmail, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { logApiError } from '@/lib/api/error-logging';
 import { isStripeLiveModeBlocked } from '@/lib/stripe';
 import { logger } from '@/lib/config/logger';
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   const limited = await rateLimitResponse(`subscriptions.portal:${getClientIp(request)}`, 10);
   if (limited) return limited;
 
-  const auth = await requireAuth(request);
+  const auth = await requireVerifiedEmail(request);
   if ('error' in auth) return auth.error;
 
   if (!isStripeConfigured()) {

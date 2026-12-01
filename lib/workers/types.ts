@@ -60,6 +60,17 @@ export interface JobResult {
   processed: number;
   /** Non-fatal errors encountered during processing (job may still succeed). */
   errors?: string[];
+  /**
+   * Phase 3 (G10) — ISO time of the actual provider fetch that
+   * produced this result. `price.refresh` sets it to the fetch
+   * start of the latest successful source fetch — the same
+   * observation time the price-history point carries. Absent when
+   * no fetch succeeded. Callers must NEVER substitute the
+   * processing time: a result without fetchedAt means "no check
+   * time is known", and no verification stamp may be written
+   * from it.
+   */
+  fetchedAt?: string;
   /** Optional provider/processor-specific metadata. */
   metadata?: Record<string, unknown>;
 }

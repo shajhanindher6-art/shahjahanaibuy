@@ -7,6 +7,7 @@ import {
 import {
   ProviderFetchError,
   ProviderNotConfiguredError,
+  ProviderRateLimitedError,
 } from '@/services/providers/errors';
 import { getProviderDailyBudgetLimit } from '@/services/provider-budget';
 
@@ -238,13 +239,15 @@ describe('BestBuyProvider — failures', () => {
     delete process.env.BESTBUY_API_KEY;
   });
 
-  it('HTTP 403 (over-limit / bad key) and 500 become ProviderFetchError', async () => {
+  it('HTTP 403 (over-limit / bad key) becomes ProviderRateLimitedError; 500 stays ProviderFetchError', async () => {
     const forbiddenMock = vi.fn(async () => new Response('forbidden', { status: 403 }));
     const forbiddenProvider = new BestBuyProvider({
       fetchFn: forbiddenMock as unknown as typeof fetch,
     });
+    // Phase 2 (G13) — a 403 is never retried, so it is a typed
+    // rate-limited error, not a retryable fetch error.
     await expect(forbiddenProvider.search({ query: 'laptop' })).rejects.toBeInstanceOf(
-      ProviderFetchError
+      ProviderRateLimitedError
     );
     await expect(
       forbiddenProvider.fetch({ externalId: '6413523', retailerSlug: 'bestbuy' })

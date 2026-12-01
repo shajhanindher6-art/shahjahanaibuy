@@ -78,44 +78,60 @@ describe('dealScoreForDisplay — the score is withheld below 5 data points', ()
   });
 });
 
-describe('Deal Score — no production caller bypasses the gate', () => {
+// Phase 5.1 — WS3 pattern, applied to a filesystem walk instead of
+// a module import: the repo walk + full-source read below ran INSIDE
+// the test's 5 s budget (1,141 .ts/.tsx files, ~10 MB across app /
+// components / services / lib) and timed out at 5452 ms under load.
+// The scan now runs once at module scope (collect phase, no
+// per-test timeout) and the test asserts on the freshly-computed
+// list. The assertion is unchanged and no weaker: it still proves
+// no production caller bypasses the gate, on the same files, with
+// the same comment-stripping and the same regexes, computed fresh
+// on every run of this file. No timeout raised, no file excluded.
+function productionFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (entry === 'node_modules' || entry.startsWith('.')) continue;
+    if (statSync(full).isDirectory()) out.push(...productionFiles(full));
+    else if (/\.tsx?$/.test(entry)) out.push(full);
+  }
+  return out;
+}
+
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|\s)\/\/.*$/gm, ' ');
+}
+
+function findRawFormulaCallers(): string[] {
   // Walk the production source tree (not tests, not node_modules)
   // and collect every file that CALLS the raw formula. Comments
   // and doc mentions are stripped first so a file that merely
   // names the function in prose does not false-positive.
-  function productionFiles(dir: string): string[] {
-    const out: string[] = [];
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry);
-      if (entry === 'node_modules' || entry.startsWith('.')) continue;
-      if (statSync(full).isDirectory()) out.push(...productionFiles(full));
-      else if (/\.tsx?$/.test(entry)) out.push(full);
-    }
-    return out;
-  }
-
-  function stripComments(source: string): string {
-    return source
-      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/(^|\s)\/\/.*$/gm, ' ');
-  }
-
-  it('only lib/deal-score.ts and lib/deal-score-breakdown.ts call the raw formula', () => {
-    const root = process.cwd();
-    const offenders: string[] = [];
-    for (const dir of ['app', 'components', 'services', 'lib']) {
-      for (const file of productionFiles(join(root, dir))) {
-        const rel = file.slice(root.length + 1);
-        if (rel === 'lib/deal-score.ts' || rel === 'lib/deal-score-breakdown.ts') continue;
-        const source = stripComments(readFileSync(file, 'utf8'));
-        if (
-          /\bcomputeDealScore\s*\(/.test(source) ||
-          /\bcomputeDealScoreFromPrediction\s*\(/.test(source)
-        ) {
-          offenders.push(rel);
-        }
+  const root = process.cwd();
+  const offenders: string[] = [];
+  for (const dir of ['app', 'components', 'services', 'lib']) {
+    for (const file of productionFiles(join(root, dir))) {
+      const rel = file.slice(root.length + 1);
+      if (rel === 'lib/deal-score.ts' || rel === 'lib/deal-score-breakdown.ts') continue;
+      const source = stripComments(readFileSync(file, 'utf8'));
+      if (
+        /\bcomputeDealScore\s*\(/.test(source) ||
+        /\bcomputeDealScoreFromPrediction\s*\(/.test(source)
+      ) {
+        offenders.push(rel);
       }
     }
-    expect(offenders).toEqual([]);
+  }
+  return offenders;
+}
+
+const RAW_FORMULA_CALLERS: string[] = findRawFormulaCallers();
+
+describe('Deal Score — no production caller bypasses the gate', () => {
+  it('only lib/deal-score.ts and lib/deal-score-breakdown.ts call the raw formula', () => {
+    expect(RAW_FORMULA_CALLERS).toEqual([]);
   });
 });

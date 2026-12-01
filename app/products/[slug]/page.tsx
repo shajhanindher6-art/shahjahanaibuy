@@ -26,7 +26,6 @@ import { Suspense } from 'react';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { appConfig } from '@/lib/config/app';
-import { SUPPORTED_LANGUAGES } from '@/lib/region';
 import {
   ProductHeroSkeleton,
   WhereToBuySkeleton,
@@ -46,6 +45,24 @@ import {
 import ProductDetailClient from '@/components/products/product-detail-client';
 import { ProductTools } from '@/components/tools/product-tools';
 import { GuidedJourney } from '@/components/tools/guided-journey';
+import { isGeoAffiliateEnabled } from '@/services/affiliate-geo';
+import { getProductSlugsForStaticParams } from '@/lib/static-params';
+
+// SEO Batch 2 (M-10): bounded generateStaticParams (top 500 by
+// updated_at) + dynamicParams = true, following the verified
+// /stores/[country]/[slug] pattern (force-dynamic, so the params
+// render on demand instead of being prerendered — the page reads
+// the live catalog at request time). The slug list is fail-open:
+// getProductSlugsForStaticParams returns [] on any DB failure,
+// so the build never fails on this.
+export const dynamic = 'force-dynamic';
+export const dynamicParams = true;
+
+export async function generateStaticParams(): Promise<
+  Array<{ slug: string }>
+> {
+  return getProductSlugsForStaticParams();
+}
 
 export async function generateMetadata({
   params,
@@ -65,17 +82,17 @@ export async function generateMetadata({
     notFound();
   }
   const meta = buildProductMetadata(seo, appConfig.url);
-  // Per-product hreflang (Section 2 item 13): x-default + one
-  // alternate per supported UI language. There are NO localized
-  // routes — language is chosen client-side — so every alternate
-  // points at the same product URL rather than inventing /de/,
-  // /ur/ … paths that do not exist (same pattern as the root
-  // layout). The canonical URL is unchanged.
+  // Per-product hreflang (Section 2 item 13; L-12 Option B,
+  // owner decision 2026-12-01): x-default ONLY, pointing at the
+  // product's own canonical URL. There are NO localized routes
+  // — language is chosen client-side — so there is no translated
+  // version of this product page to declare per language. The
+  // old map pointed all 20 languages at this same URL (21
+  // "versions" of one page). Per-language hreflang needs
+  // localized routes with genuinely translated content first
+  // (wave 2 trigger). The canonical URL is unchanged.
   const url = `${appConfig.url}/products/${seo.slug}`;
   const languages: Record<string, string> = { 'x-default': url };
-  for (const lang of SUPPORTED_LANGUAGES) {
-    languages[lang] = url;
-  }
   return {
     ...meta,
     alternates: { canonical: url, languages },
@@ -216,6 +233,11 @@ export default async function ProductPage({
         <ProductDetailClient
           slug={params.slug}
           initialProduct={toInitialProduct(seo)}
+          // M-84: affiliate disclosure rendered server-side — the
+          // flag comes from server env (same source the merchants
+          // API reports), so the note is in SSR HTML, not only
+          // after the client fetch.
+          initialAffiliateEnabled={isGeoAffiliateEnabled()}
         />
       </Suspense>
     </>

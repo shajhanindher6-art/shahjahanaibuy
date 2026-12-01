@@ -159,7 +159,20 @@ export function resolveTaxonomyPage(args: {
 /**
  * Per-page metadata. Title is the bare listing name on purpose:
  * the root layout's title template appends " | SmartBuy AI".
+ *
+ * SEO Batch 2 (M-02, L-03) — the description is built from real
+ * catalog facts only, never invented copy: the recorded
+ * reference-row description is kept verbatim as the base (or a
+ * generic template when none is recorded), and a sentence carrying
+ * the real product count plus the first three real product names
+ * is appended — the count alone when the names would push the
+ * description past the ~160-character display budget, and nothing
+ * at all when even that does not fit. An empty listing (0
+ * products) says so honestly instead of claiming products that do
+ * not exist. Product names are never truncated or invented.
  */
+const META_DESCRIPTION_MAX_LENGTH = 160;
+
 export function buildTaxonomyMetadata(
   page: TaxonomyPageData,
   siteUrl: string
@@ -167,9 +180,50 @@ export function buildTaxonomyMetadata(
   const basePath = page.kind === 'brand' ? '/brands' : '/categories';
   const url = `${siteUrl}${basePath}/${page.slug}`;
   const kindLabel = page.kind === 'brand' ? 'brand' : 'category';
-  const description =
-    page.description ??
-    `Compare ${page.name} ${kindLabel} products — browse every ${page.name} product in the SmartBuy AI catalog, compare prices across retailers and track price history.`;
+  const count = page.products.length;
+  const countPhrase =
+    count === 0
+      ? null
+      : `${count} ${count === 1 ? 'product' : 'products'} in the catalog`;
+  let description: string;
+  if (count === 0) {
+    const recorded = page.description?.trim();
+    description = recorded
+      ? appendWithinBudget(
+          recorded,
+          `No ${page.name} ${kindLabel} products in the catalog yet.`
+        )
+      : `No ${page.name} ${kindLabel} products in the SmartBuy AI catalog yet — check back later, or browse the full catalog.`;
+  } else if (page.description?.trim()) {
+    const base = page.description.trim();
+    const shown = page.products.slice(0, 3).map((p) => p.name);
+    const more = count - shown.length;
+    const names =
+      more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+    const withNames = `${base} ${countPhrase}: ${names}.`;
+    const countOnly = `${base} ${countPhrase}.`;
+    description =
+      withNames.length <= META_DESCRIPTION_MAX_LENGTH
+        ? withNames
+        : countOnly.length <= META_DESCRIPTION_MAX_LENGTH
+          ? countOnly
+          : base;
+  } else {
+    const shown = page.products.slice(0, 3).map((p) => p.name);
+    const more = count - shown.length;
+    const names =
+      more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+    const withNames =
+      `Compare ${page.name} ${kindLabel} products — ${countPhrase}: ${names}. ` +
+      `Compare prices across retailers and track price history.`;
+    const countOnly =
+      `Compare ${page.name} ${kindLabel} products — ${countPhrase}. ` +
+      `Compare prices across retailers and track price history.`;
+    description =
+      withNames.length <= META_DESCRIPTION_MAX_LENGTH
+        ? withNames
+        : countOnly;
+  }
   return {
     title: `${page.name} products`,
     description,
@@ -190,6 +244,14 @@ export function buildTaxonomyMetadata(
       // (same rule as lib/product-seo.ts).
     },
   };
+}
+
+/** Append `extra` to `base` only while the result still fits the display budget. */
+function appendWithinBudget(base: string, extra: string): string {
+  const candidate = `${base} ${extra}`;
+  return candidate.length <= META_DESCRIPTION_MAX_LENGTH
+    ? candidate
+    : base;
 }
 
 /**
@@ -220,6 +282,12 @@ export interface TaxonomySitemapEntry {
   url: string;
   changeFrequency: 'weekly';
   priority: number;
+  /**
+   * SEO Batch 2 (M-06): the latest real `products.updated_at`
+   * among the products behind this listing — omitted when no
+   * product behind it carries a timestamp. Never fabricated.
+   */
+  lastModified?: string;
 }
 
 /**
@@ -227,23 +295,49 @@ export interface TaxonomySitemapEntry {
  * product rows — the same style as the product entries in
  * app/sitemap.ts (absolute URL, weekly, 0.6). Slugs come from the
  * products table only, so every URL has at least one product.
+ *
+ * SEO Batch 2 (M-06): when a row carries `updated_at`, the entry
+ * for its listing carries the LATEST such timestamp (a listing's
+ * last change is its most recently updated product). Rows without
+ * a timestamp contribute no date — the entry then omits
+ * lastModified, exactly as the product entries do.
  */
 export function buildTaxonomySitemapEntries(
   baseUrl: string,
-  products: Array<{ brand: string | null; category: string | null }>
+  products: Array<{
+    brand: string | null;
+    category: string | null;
+    updated_at?: string | null;
+  }>
 ): TaxonomySitemapEntry[] {
   const brands = deriveTaxonomySlugs(products.map((p) => p.brand));
   const categories = deriveTaxonomySlugs(products.map((p) => p.category));
+  // Latest recorded update per slug (ISO timestamps compare
+  // correctly as strings; an unparseable value is ignored, never
+  // trusted as a date).
+  const latestBySlug = new Map<string, string>();
+  const noteUpdate = (value: string | null, updatedAt?: string | null) => {
+    if (!value || !updatedAt) return;
+    if (Number.isNaN(Date.parse(updatedAt))) return;
+    const slug = slugify(value);
+    if (!slug) return;
+    const prev = latestBySlug.get(slug);
+    if (!prev || updatedAt > prev) latestBySlug.set(slug, updatedAt);
+  };
+  for (const product of products) {
+    noteUpdate(product.brand, product.updated_at);
+    noteUpdate(product.category, product.updated_at);
+  }
+  const entry = (kind: 'brands' | 'categories', slug: string) => ({
+    url: `${baseUrl}/${kind}/${slug}`,
+    changeFrequency: 'weekly' as const,
+    priority: 0.6,
+    ...(latestBySlug.has(slug)
+      ? { lastModified: latestBySlug.get(slug)! }
+      : {}),
+  });
   return [
-    ...brands.map((b) => ({
-      url: `${baseUrl}/brands/${b.slug}`,
-      changeFrequency: 'weekly' as const,
-      priority: 0.6,
-    })),
-    ...categories.map((c) => ({
-      url: `${baseUrl}/categories/${c.slug}`,
-      changeFrequency: 'weekly' as const,
-      priority: 0.6,
-    })),
+    ...brands.map((b) => entry('brands', b.slug)),
+    ...categories.map((c) => entry('categories', c.slug)),
   ];
 }

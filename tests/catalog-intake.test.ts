@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   INTAKE_SOURCE,
   parseIntakeCsv,
   reviewIntakeRows,
+  annotateLinkLiveness,
+  normalizeGtin,
   planIntakeInsert,
   type IntakeCatalogContext,
   type IntakeRowInput,
@@ -194,10 +196,17 @@ describe('reviewIntakeRows — per-row errors for each required field', () => {
       context(),
     );
     expect(review.rows[0].errors).toHaveLength(3);
+    // Phase 4 (test quality): pin the EXACT field set — a truthy
+    // check would pass for any three wrong fields.
+    expect(review.rows[0].errors.map((e) => e.field).sort()).toEqual([
+      'merchant',
+      'name',
+      'price',
+    ]);
     for (const error of review.rows[0].errors) {
       expect(error.row).toBe(2);
-      expect(error.field).toBeTruthy();
-      expect(error.reason).toBeTruthy();
+      expect(typeof error.reason).toBe('string');
+      expect(error.reason.length).toBeGreaterThan(0);
     }
   });
 });
@@ -225,6 +234,73 @@ describe('reviewIntakeRows — dedup', () => {
     );
     expect(review.rows[0].status).toBe('near-duplicate');
     expect(review.rows[0].nearDuplicateOf).toBe('macbook-air-13');
+  });
+
+  it('catches a same-GTIN / different-name row as a near-duplicate (GTIN leg is primary)', () => {
+    // Cycle 3 (M-63): the GTIN map is the primary dedupe check —
+    // an exact GTIN match holds the row regardless of the name,
+    // so a reworded re-ingest of the same physical product can
+    // never pass as 'valid'. '4006381333931' is GS1-valid.
+    const gtin = '4006381333931';
+    const review = reviewIntakeRows(
+      [
+        row({
+          name: 'Completely Different Headphones',
+          brand: 'OtherBrand',
+          slug: 'different-headphones',
+          gtin,
+        }),
+      ],
+      context({
+        existingGtins: new Map([[normalizeGtin(gtin), 'macbook-air-13']]),
+      }),
+    );
+    expect(review.rows[0].status).toBe('near-duplicate');
+    expect(review.rows[0].nearDuplicateOf).toBe('macbook-air-13');
+    expect(review.rows[0].duplicateDetail).toContain(gtin);
+    expect(planIntakeInsert(review.rows)).toHaveLength(0);
+  });
+
+  it('catches the same GTIN across formatting differences (hyphens / spaces)', () => {
+    const review = reviewIntakeRows(
+      [
+        row({
+          name: 'Different Headphones',
+          brand: 'OtherBrand',
+          slug: 'different-headphones',
+          gtin: '4006-3813-3393-1',
+        }),
+      ],
+      context({
+        existingGtins: new Map([[normalizeGtin('4006381333931'), 'macbook-air-13']]),
+      }),
+    );
+    expect(review.rows[0].status).toBe('near-duplicate');
+    expect(review.rows[0].nearDuplicateOf).toBe('macbook-air-13');
+  });
+
+  it('catches a GTIN repeated within the same file', () => {
+    const gtin = '4006381333931';
+    const review = reviewIntakeRows(
+      [
+        row({ rowNumber: 2, gtin }),
+        row({ rowNumber: 3, slug: 'test-headphones-2', gtin }),
+      ],
+      context(),
+    );
+    expect(review.rows[0].status).toBe('valid');
+    expect(review.rows[1].status).toBe('near-duplicate');
+    expect(review.rows[1].duplicateDetail).toContain('row 2');
+  });
+
+  it('passes a row whose GTIN matches nothing in the catalog', () => {
+    const review = reviewIntakeRows(
+      [row({ gtin: '4006381333931' })],
+      context({
+        existingGtins: new Map([[normalizeGtin('5901234123457'), 'macbook-air-13']]),
+      }),
+    );
+    expect(review.rows[0].status).toBe('valid');
   });
 
   it('matches near-duplicates case- and punctuation-insensitively', () => {
@@ -305,5 +381,80 @@ describe('planIntakeInsert — nothing is inserted before approve', () => {
       review.rows.map((r) => ({ ...r, include: true })),
     );
     expect(forced).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cycle 3 (M-57) — annotateLinkLiveness: per-row liveness flags in preview.
+// The probe is best-effort and never changes a row's status.
+// ---------------------------------------------------------------------------
+
+describe('annotateLinkLiveness', () => {
+  // 'amazon' is in the test context's knownMerchants, but has no
+  // host rule in merchant-url.ts — so its URLs probe as
+  // 'unverified' without a fetch. eBay rows carry a rule, so the
+  // mock fetch below drives live/dead verdicts for them.
+  function ebayRow(overrides: Partial<IntakeRowInput> = {}): IntakeRowInput {
+    return {
+      rowNumber: 2,
+      name: 'Test Headphones',
+      slug: 'test-headphones',
+      brand: 'TestBrand',
+      category: 'Audio',
+      price: '49.99',
+      currency: 'USD',
+      merchant: 'ebay',
+      listingUrl: 'https://www.ebay.com/itm/123',
+      ...overrides,
+    };
+  }
+
+  function ebayContext(): IntakeCatalogContext {
+    return context({
+      knownMerchants: new Map([
+        ['amazon', 'merchant-amazon'],
+        ['daraz', 'merchant-daraz'],
+        ['ebay', 'merchant-ebay'],
+      ]),
+    });
+  }
+
+  it('flags a live listing URL as live without changing the row status', async () => {
+    const review = reviewIntakeRows([ebayRow()], ebayContext());
+    expect(review.rows[0].status).toBe('valid');
+    const fetchFn = vi.fn(async () => ({ status: 200 }) as Response);
+    const annotated = await annotateLinkLiveness(review, { fetchFn });
+    expect(annotated.rows[0].status).toBe('valid');
+    expect(annotated.rows[0].linkLiveness?.status).toBe('live');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    // The input review is not mutated.
+    expect(review.rows[0].linkLiveness).toBeUndefined();
+  });
+
+  it('flags a dead listing URL as dead without rejecting the row', async () => {
+    const review = reviewIntakeRows([ebayRow()], ebayContext());
+    const fetchFn = vi.fn(async () => ({ status: 404 }) as Response);
+    const annotated = await annotateLinkLiveness(review, { fetchFn });
+    expect(annotated.rows[0].status).toBe('valid');
+    expect(annotated.rows[0].linkLiveness?.status).toBe('dead');
+    expect(annotated.rows[0].linkLiveness?.httpStatus).toBe(404);
+  });
+
+  it('leaves rows without a listing URL un-annotated', async () => {
+    const review = reviewIntakeRows([row()], context());
+    const fetchFn = vi.fn(async () => ({ status: 200 }) as Response);
+    const annotated = await annotateLinkLiveness(review, { fetchFn });
+    expect(annotated.rows[0].linkLiveness).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('annotates an unprovable link as unverified and still returns the review', async () => {
+    const review = reviewIntakeRows([ebayRow()], ebayContext());
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network down');
+    });
+    const annotated = await annotateLinkLiveness(review, { fetchFn });
+    expect(annotated.rows[0].status).toBe('valid');
+    expect(annotated.rows[0].linkLiveness?.status).toBe('unverified');
   });
 });

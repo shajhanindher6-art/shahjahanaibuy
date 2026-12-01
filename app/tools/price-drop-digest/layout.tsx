@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Price-drop digest — SmartBuy AI',
+  title: 'Price-drop digest',
   description: 'One summary of the price drops on the products you watch — top deals first, with one line per deal explaining why it is a deal.',
   alternates: {
     canonical: `${appConfig.url}/tools/price-drop-digest`,

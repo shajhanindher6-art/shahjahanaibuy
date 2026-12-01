@@ -70,7 +70,7 @@ export async function GET(
       {
         alternative: result.alternative,
         reason: result.reason,
-        sourceLowestPriceUsd: result.sourceLowestPriceUsd,
+        sourcePriceEstimateUsd: result.sourcePriceEstimateUsd,
         budgetUsd: result.budgetUsd,
         note: result.note,
       },

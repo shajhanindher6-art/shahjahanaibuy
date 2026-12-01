@@ -11,9 +11,17 @@
  * 100/100 for every product today, so it would sort nothing.
  *
  * Prices on the cards are the lowest in-stock merchant prices
- * (one batched merchant_products query); a product with no in-stock
- * listing shows no price, never a guessed one. The "at N stores"
- * count counts only merchants with the product in stock.
+ * PER CURRENCY (H-06 Task 2: one honest line per original
+ * currency from getLowestMerchantPrices, plus the FX-estimated USD
+ * comparison marked "≈" with source + feed date where an estimate
+ * exists); a product with no in-stock listing shows no price,
+ * never a guessed one. The "at N stores" count counts only
+ * merchants with the product in stock in that currency.
+ *
+ * Price sort (server-side, services/products.ts getProducts) uses
+ * ONLY the FX-estimated USD comparison — raw prices in different
+ * currencies are never compared; products with no estimate sort
+ * last. There is no client-side sort on this page.
  *
  * force-dynamic: the list is read at request time. A static
  * prerender at build time would run against placeholder env and
@@ -27,6 +35,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { cookies, headers } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { appConfig } from '@/lib/config/app';
 import { tFor } from '@/lib/i18n';
 import { isSupportedLanguage, type Language } from '@/lib/region';
@@ -47,11 +56,25 @@ import { buildItemListJsonLd, toJsonLd } from '@/lib/json-ld';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'All products — SmartBuy AI',
+  title: 'All products',
   description:
     'Every product in the SmartBuy AI catalog — compare the lowest in-stock price across retailers, filter by brand or category, and track price history.',
   alternates: {
     canonical: `${appConfig.url}/products`,
+  },
+  openGraph: {
+    title: 'All products — SmartBuy AI',
+    description:
+      'Every product in the SmartBuy AI catalog — compare the lowest in-stock price across retailers, filter by brand or category, and track price history.',
+    url: `${appConfig.url}/products`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'All products — SmartBuy AI',
+    description:
+      'Every product in the SmartBuy AI catalog — compare the lowest in-stock price across retailers, filter by brand or category, and track price history.',
   },
 };
 
@@ -100,7 +123,12 @@ function withParams(
  */
 function pageLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default async function ProductsIndexPage({
@@ -198,8 +226,11 @@ export default async function ProductsIndexPage({
               <h1 className="text-3xl font-bold">All products</h1>
               <p className="mt-2 max-w-2xl text-muted-foreground">
                 Every product in the catalog. Prices shown are the lowest
-                in-stock price across retailers; a product with no in-stock
-                listing shows no price.
+                in-stock price per currency across retailers (original
+                price + currency); where an FX estimate exists it is
+                shown as an approximate USD comparison marked &ldquo;≈&rdquo;
+                with its rate source and feed date. A product with no
+                in-stock listing shows no price.
               </p>
             </div>
             <Link href="/compare" className="text-sm font-medium text-blue-600 underline">
@@ -330,15 +361,23 @@ export default async function ProductsIndexPage({
                       category: product.category,
                       imageUrl: product.imageUrl,
                       description: product.description,
-                      price: lowest.get(product.id)?.price ?? null,
+                      // H-06 Task 2: per-currency cheapest list (the
+                      // card renders one line per currency); the old
+                      // bare `price` is gone — there is no single
+                      // cheapest price across currencies any more.
+                      cheapestByCurrency:
+                        lowest.get(product.id)?.cheapestByCurrency ?? [],
                       merchantCount: lowest.get(product.id)?.merchantCount ?? 0,
                       // Section 17, Stage C item 14: verification of
                       // the cheapest listing rides with the card so
                       // the short honest label can render under the
                       // price (unverified until migration 045 lands
-                      // and a real fetch checks it).
+                      // and a real fetch checks it). From the first
+                      // per-currency entry (lowest FX estimate
+                      // first), as in getProducts' priceState.
                       priceVerificationStatus:
-                        lowest.get(product.id)?.priceVerificationStatus ?? 'unverified',
+                        lowest.get(product.id)?.cheapestByCurrency[0]
+                          ?.priceVerificationStatus ?? 'unverified',
                       // Final 100% (F-P1-04): the brief's 5-state
                       // price label + reason ride with the card, as
                       // on the detail page (getProducts derives it

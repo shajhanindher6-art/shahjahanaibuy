@@ -100,10 +100,22 @@ export async function DELETE(request: NextRequest) {
   if (limited) return limited;
 
   try {
-    const { searchParams } = request.nextUrl;
-    const endpoint = searchParams.get('endpoint');
-    const guestToken = searchParams.get('guestToken');
-    if (!endpoint) return badRequest('endpoint query param is required');
+    // B9: the guest token arrives in the JSON request body, never
+    // in the URL (a token in a query string lands in server logs,
+    // browser history and referers). The endpoint is accepted
+    // from the body, with a query-param fallback for older
+    // clients; the guest token is NEVER read from the query.
+    let body: { endpoint?: unknown; guestToken?: unknown } | null = null;
+    try {
+      body = (await request.json()) as { endpoint?: unknown; guestToken?: unknown };
+    } catch {
+      body = null;
+    }
+    const endpoint =
+      (typeof body?.endpoint === 'string' && body.endpoint) ||
+      request.nextUrl.searchParams.get('endpoint');
+    const guestToken = typeof body?.guestToken === 'string' ? body.guestToken : null;
+    if (!endpoint) return badRequest('endpoint is required');
 
     const supabase = await createSupabaseServerClient();
 

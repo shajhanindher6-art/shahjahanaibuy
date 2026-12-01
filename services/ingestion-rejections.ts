@@ -28,6 +28,7 @@
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 import { insertErrorLogRow, type InsertErrorLogOutcome } from '@/services/error-log-admin';
 import type { IntakeReview, IntakeRowInput } from '@/services/catalog-intake';
 
@@ -149,8 +150,15 @@ export function buildRejectionRecords(
  */
 export async function listIngestionRejections(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListIngestionRejectionsResult> {
+  // Task 12 (F6/H-6): this reader had NO service-layer check at
+  // all (no opts, no assert). It now re-verifies the admin before
+  // touching `error_log`. The WRITER (`recordIngestionRejection`)
+  // is deliberately NOT gated — the ingestion pipeline records
+  // rejections from a non-admin system path.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data, error } = await supabase
       .from('error_log')

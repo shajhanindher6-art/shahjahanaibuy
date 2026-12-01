@@ -41,6 +41,28 @@ export const DEAL_TAKEDOWN_POLICY =
   'shown as deals again until they pass a fresh fact-check.';
 
 // ---------------------------------------------------------------------------
+// Deceptive-advertising policy summary (M-109; full text in
+// docs/deceptive-advertising-policy.md — DRAFT for owner adoption).
+// Rendered verbatim in the admin queue and served by the public
+// /api/v1/fact-check/meaning endpoint, so the rules the takedown loop
+// enforces are visible wherever the takedown policy is. The summary
+// states the rules; it does not invent a guarantee (no response time
+// is promised for reports — the mailbox is unmonitored-unverified).
+// ---------------------------------------------------------------------------
+
+export const DECEPTIVE_ADVERTISING_POLICY_SUMMARY =
+  'Deceptive advertising is not shown: a discount is deceptive when the listing ' +
+  'price is above its compare-at price, when the discount has no observed price ' +
+  'behind it, or when the price is far above the recent lowest; a "Verified" ' +
+  'label is deceptive without the evidence behind it; and a price that does not ' +
+  'match checkout is deceptive. Confirmed misleading deals are taken down the ' +
+  'same day and return only after a fresh fact-check passes. Anyone may report ' +
+  'a misleading claim via the contact page, and a takedown may be appealed ' +
+  'with new evidence — the appeal is decided by a fresh fact-check, never by ' +
+  'argument alone. Full policy (draft for owner adoption): ' +
+  'docs/deceptive-advertising-policy.md.';
+
+// ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 

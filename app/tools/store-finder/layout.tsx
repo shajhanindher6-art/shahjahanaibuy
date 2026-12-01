@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Store Finder — SmartBuy AI',
+  title: 'Store Finder',
   description: 'Find the stores in your country, then search a product on their own site. Search links only — SmartBuy does not show their prices or stock.',
   alternates: {
     canonical: `${appConfig.url}/tools/store-finder`,

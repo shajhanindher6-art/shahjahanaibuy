@@ -48,7 +48,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Price-Match Finder — SmartBuy AI',
+  title: 'AI Price-Match Finder',
   description:
     'Which stores offer price matching, what each policy says, and how to claim it. Curated summaries from each retailer\u2019s own policy page — never a promised match.',
   alternates: {

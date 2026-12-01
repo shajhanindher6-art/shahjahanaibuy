@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Monthly shopping planner — SmartBuy AI',
+  title: 'Monthly shopping planner',
   description: 'Set a monthly budget and the products you are considering. The planner uses the Buy vs Wait engine on recorded price history — buy now, wait for a drop, or move it to next month.',
   alternates: {
     canonical: `${appConfig.url}/tools/monthly-planner`,

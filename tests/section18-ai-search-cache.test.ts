@@ -190,7 +190,9 @@ describe('fromCache passthrough to the page (item 34)', () => {
   });
 
   it('the search page never says "Live" for cached results', () => {
-    const src = repoFile('app', 'search', 'page.tsx');
+    // Cycle 5 (M-16/M-47): /search is a server shell; the cached
+    // label logic lives in the client component it renders.
+    const src = repoFile('components', 'search', 'search-page-client.tsx');
     expect(src).toContain("webFromCache ? 'Web results (cached)'");
     expect(src).toContain('setWebFromCache(data.meta?.webFromCache === true)');
     expect(src).toContain('setWebFetchedAt');

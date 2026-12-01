@@ -2,7 +2,9 @@ import { constants as cryptoConstants, createPrivateKey, sign as cryptoSign } fr
 import { env } from '@/lib/config/env';
 import { logger } from '@/lib/config/logger';
 import { validateGtin } from '@/lib/gtin';
-import { ProviderFetchError, ProviderNotConfiguredError } from './errors';
+import { validateMerchantUrl } from '@/lib/verification/merchant-url';
+import { validateMerchantSku } from '@/lib/verification/merchant-sku';
+import { ProviderFetchError, ProviderNotConfiguredError, ProviderRateLimitedError } from './errors';
 import type {
   DataProvider,
   ProviderFetchRequest,
@@ -226,6 +228,9 @@ function toRawProduct(item: unknown): RawProductData | null {
       : '';
   const name = asNonEmptyString(row.name);
   if (itemId === '' || !name) return null;
+  // Phase 2 — a non-numeric item id from the Walmart API is a malformed
+  // row, not a listing: skip it rather than storing a bad merchant SKU.
+  if (!validateMerchantSku('walmart', itemId).valid) return null;
 
   const salePrice = asFiniteNonNegativeNumber(row.salePrice);
   const msrp = asFiniteNonNegativeNumber(row.msrp);
@@ -299,7 +304,15 @@ function toRawProduct(item: unknown): RawProductData | null {
   }
   if (images.length > 0) product.images = images;
   const url = asNonEmptyString(row.productUrl);
-  if (url) product.url = url;
+  // Phase 2 — a URL that is not a Walmart product page (wrong host
+  // or a search page) is dropped, never stored as the listing link.
+  if (url) {
+    if (validateMerchantUrl('walmart', url).valid) {
+      product.url = url;
+    } else {
+      logger.warn('walmart: dropping off-host product URL', { itemId });
+    }
+  }
   return product;
 }
 
@@ -381,6 +394,14 @@ export class WalmartProvider implements DataProvider {
       // header note); 429 = the 5,000/day budget. Either way no
       // credential material is ever logged.
       logger.warn('walmart: request failed', { op, status: response.status });
+      // Phase 2 — a 429 is never retried: the 5,000/day budget is
+      // already hit, and an immediate retry burns further calls.
+      if (response.status === 429) {
+        throw new ProviderRateLimitedError(
+          'walmart',
+          'Walmart request rate-limited (HTTP 429): 5,000/day budget — not retried'
+        );
+      }
       throw new ProviderFetchError('walmart', `Walmart request failed (HTTP ${response.status})`);
     }
     let text: string;

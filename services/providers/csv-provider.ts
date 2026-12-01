@@ -1,4 +1,5 @@
 import { logger } from '@/lib/config/logger';
+import { validateImageUrl } from '@/lib/image-url';
 import { isSafePublicImageUrl } from '@/services/visual-search';
 import {
   ProviderFetchError,
@@ -151,6 +152,17 @@ export interface CsvRowRejection {
 }
 
 /**
+ * Phase 2 — a row that loaded but carries a fabricated or
+ * assumed value (see `mapCsvRowWithReason` warnings). The row is
+ * a product, but the warning says which part of it is not an
+ * observed merchant value.
+ */
+export interface CsvRowWarning {
+  rowNumber: number;
+  warning: string;
+}
+
+/**
  * Map one CSV row to a product, or to a rejection WITH A REASON.
  * (Final 100%, F-P2-52 — the old `mapCsvRow` returned bare `null`
  * for invalid rows, so the provider silently dropped them with no
@@ -165,12 +177,21 @@ export interface CsvRowRejection {
  *   as price 0, which is worse than a rejection: a $0 price is a
  *   fabricated price. A MISSING price still becomes 0 (existing
  *   behaviour — price is optional in a CSV feed).
+ *
+ * Phase 2 — warnings (additive, behaviour unchanged): a row that
+ * loads but carries a fabricated or assumed value reports it:
+ * - 'fabricated-external-id' — no id column, so a random `csv-`
+ *   id was generated. The row loads (existing behaviour), but the
+ *   id is not a merchant SKU and must never be treated as one.
+ * - 'missing-price-stored-as-0' — no price column, so the row is
+ *   recorded at $0. The row loads (existing behaviour), but $0
+ *   is not an observed price.
  */
 export function mapCsvRowWithReason(
   row: Record<string, string>,
   defaultRetailerSlug: string,
   rowNumber = 0
-): { product: RawProductData | null; reason: string | null } {
+): { product: RawProductData | null; reason: string | null; warnings: string[] } {
   const get = (keys: string[]): string | undefined => {
     for (const key of keys) {
       const value = row[key];
@@ -179,24 +200,70 @@ export function mapCsvRowWithReason(
     return undefined;
   };
 
+  const warnings: string[] = [];
+  const suppliedId = get(['externalid', 'external_id', 'id', 'sku', 'productid', 'product_id']);
   const externalId =
-    get(['externalid', 'external_id', 'id', 'sku', 'productid', 'product_id']) ??
-    `csv-${Math.random().toString(36).slice(2)}`;
+    suppliedId ?? `csv-${Math.random().toString(36).slice(2)}`;
+  if (!suppliedId) {
+    warnings.push(
+      'fabricated-external-id: no id column — a random csv- id was generated (not a merchant SKU)'
+    );
+  }
 
   const name = get(['name', 'title', 'productname', 'product_name']);
-  if (!name) return { product: null, reason: 'missing name (no name, title, or product_name value)' };
+  if (!name) return { product: null, reason: 'missing name (no name, title, or product_name value)', warnings };
 
   const priceStr = get(['price', 'saleprice', 'sale_price', 'currentprice', 'current_price']);
   const price = priceStr ? parseFloat(priceStr.replace(/[^0-9.,-]/g, '').replace(',', '.')) : 0;
   if (priceStr !== undefined && (!Number.isFinite(price) || price < 0)) {
-    return { product: null, reason: `invalid price "${priceStr}" (not a number, or negative)` };
+    return { product: null, reason: `invalid price "${priceStr}" (not a number, or negative)`, warnings };
   }
-  const currency = get(['currency', 'currencycode', 'currency_code']) ?? 'USD';
+  if (priceStr === undefined) {
+    warnings.push('missing-price-stored-as-0: no price column — the row is recorded at $0 (not an observed price)');
+  }
+  // Phase 4 (Audit 3): a missing currency is a REJECTED row,
+  // never an assumed USD. The old `?? 'USD'` contradicted the
+  // Phase 2 "never assume USD" rule (fixed for eBay/writer) — a
+  // CSV with no currency column would have every price stamped
+  // as USD. The ingestion Zod gate would reject it downstream
+  // anyway; rejecting here surfaces the reason in the import
+  // summary instead of a bare schema error.
+  const currency = get(['currency', 'currencycode', 'currency_code']);
+  if (!currency) {
+    return { product: null, reason: 'missing currency (no currency, currency_code, or currencycode value — a currency is never assumed)', warnings };
+  }
 
   const imagesStr = get(['images', 'image', 'imageurl', 'image_url', 'imageurls']);
-  const images = imagesStr
+  const rawImages = imagesStr
     ? imagesStr.split(/[|;,]/).map((s) => s.trim()).filter(Boolean)
     : undefined;
+  // Phase 4 (Audit 3): validate images at map time — the old code
+  // split on |;, and stored whatever came out, unvalidated. An
+  // invalid URL is dropped (never stored); the count rides in the
+  // warnings so the import summary shows it.
+  const images = rawImages?.filter((u) => validateImageUrl(u).valid);
+  if (rawImages && images && images.length < rawImages.length) {
+    warnings.push(
+      `dropped-invalid-images: ${rawImages.length - images.length} of ${rawImages.length} image URL(s) failed validation and were dropped`
+    );
+  }
+
+  // Phase 4 (Audit 3): the product URL was copied raw (no
+  // validateMerchantUrl, unlike the Best Buy / Walmart / eBay
+  // mappers). A non-https URL is dropped, never stored as the
+  // listing link.
+  const rawUrl = get(['url', 'link', 'producturl', 'product_url']);
+  let url: string | undefined;
+  if (rawUrl) {
+    try {
+      url = new URL(rawUrl).protocol === 'https:' ? rawUrl : undefined;
+    } catch {
+      url = undefined;
+    }
+    if (!url) {
+      warnings.push('dropped-invalid-url: product URL is not a valid https URL and was dropped');
+    }
+  }
 
   return {
     product: {
@@ -211,10 +278,11 @@ export function mapCsvRowWithReason(
       price: Number.isFinite(price) ? price : 0,
       currency,
       availability: normalizeAvailability(get(['availability', 'stockstatus', 'stock_status', 'instock', 'in_stock'])),
-      url: get(['url', 'link', 'producturl', 'product_url']),
+      url,
       raw: row as unknown as Record<string, unknown>,
     },
     reason: null,
+    warnings,
   };
 }
 
@@ -245,6 +313,21 @@ export class CsvProvider implements DataProvider {
   /** The rejections from the last load (see `lastLoadRejections`). */
   getLastLoadRejections(): CsvRowRejection[] {
     return [...this.lastLoadRejections];
+  }
+
+  /**
+   * Phase 2 — the warnings from the last load, with per-row
+   * reasons (see `mapCsvRowWithReason`): rows that loaded but
+   * carry a fabricated id or a $0 price. Empty before any load,
+   * and empty when nothing was warned about. Callers read this
+   * after loadProducts/search/fetch instead of treating a loaded
+   * row as fully honest.
+   */
+  private lastLoadWarnings: CsvRowWarning[] = [];
+
+  /** The warnings from the last load (see `lastLoadWarnings`). */
+  getLastLoadWarnings(): CsvRowWarning[] {
+    return [...this.lastLoadWarnings];
   }
 
   constructor(options: {
@@ -331,12 +414,16 @@ export class CsvProvider implements DataProvider {
     const docRows = parseCsvDocument(csv);
     const products: RawProductData[] = [];
     const rejected: CsvRowRejection[] = [];
+    const warned: CsvRowWarning[] = [];
     for (const { row, rowNumber } of docRows) {
-      const { product, reason } = mapCsvRowWithReason(row, this.defaultRetailerSlug, rowNumber);
-      if (product) products.push(product);
-      else if (reason) rejected.push({ rowNumber, reason });
+      const { product, reason, warnings } = mapCsvRowWithReason(row, this.defaultRetailerSlug, rowNumber);
+      if (product) {
+        products.push(product);
+        for (const warning of warnings) warned.push({ rowNumber, warning });
+      } else if (reason) rejected.push({ rowNumber, reason });
     }
     this.lastLoadRejections = rejected;
+    this.lastLoadWarnings = warned;
 
     logger.debug('CsvProvider.loadProducts — parsed', {
       rowCount: docRows.length,

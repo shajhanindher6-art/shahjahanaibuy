@@ -21,6 +21,7 @@
  */
 
 import { cookies } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { isSupportedLanguage, type Language } from '@/lib/region';
 import { tFor } from '@/lib/i18n';
 import type { Metadata } from 'next';
@@ -46,7 +47,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Price Protection Check — SmartBuy AI',
+  title: 'Price Protection Check',
   description:
     'Bought something and the price dropped after? Check whether a lower price was recorded inside your protection window. Recorded prices only — retailer policies are not checked.',
   alternates: {
@@ -83,7 +84,12 @@ interface PriceProtectionProps {
  */
 function toolLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 export default async function PriceProtectionPage({

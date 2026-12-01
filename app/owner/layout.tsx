@@ -51,7 +51,10 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   const service = createSupabaseServiceClient();
   const roleName = service ? await fetchProfileRoleName(service, user.id) : null;
   if (roleName !== 'admin') {
-    redirect('/dashboard');
+    // Auth audit B13 (verifier D3): same ?reason=forbidden as the
+    // admin layout / requireAdminPage, so a denied owner visit is
+    // distinguishable from a plain dashboard landing.
+    redirect('/dashboard?reason=forbidden');
   }
 
   return <>{children}</>;

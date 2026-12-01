@@ -38,7 +38,7 @@ function StoreCard({ store }: { store: LocalStore }) {
       </CardHeader>
       <CardContent>
         <Button asChild variant="outline">
-          <a href={store.websiteUrl} target="_blank" rel="noopener noreferrer">
+          <a href={store.websiteUrl} target="_blank" rel="nofollow sponsored noopener noreferrer">
             Visit {store.name}
           </a>
         </Button>

@@ -27,7 +27,7 @@
  *                       the slug. Checking profiles directly would
  *                       404 every real storefront (profiles RLS:
  *                       profiles_select_own only).
- * - /stores/[c]/[s]  — findStorePage (84 store pages, country+slug)
+ * - /stores/[c]/[s]  — findStorePage (85 store pages, country+slug)
  * - /blog/[slug]     — getPostBySlug (21 posts)
  *
  * The four static-registry routes cost ZERO fetches (pure in-memory
@@ -385,7 +385,7 @@ describe('slugExists — creators (one REST fetch against the creator_slugs view
 });
 
 describe('registry sizes the checks rely on', () => {
-  it('pins the curated counts: 500 find terms, 5 events, 84 store pages, 21 posts', () => {
+  it('pins the curated counts: 500 find terms, 5 events, 85 store pages, 21 posts', () => {
     // If a sibling section legitimately grows a registry, update
     // the count here AND the header comment in
     // lib/middleware/slug-exists.ts — the middleware reads the
@@ -393,7 +393,7 @@ describe('registry sizes the checks rely on', () => {
     // breaks the check; this pin only stops silent drift.
     expect(SEARCH_TERMS.length).toBe(500);
     expect(SEASONAL_EVENTS.length).toBe(5);
-    expect(getAllStorePages().length).toBe(84);
+    expect(getAllStorePages().length).toBe(85);
     expect(getAllPosts().length).toBe(21);
   });
 });
