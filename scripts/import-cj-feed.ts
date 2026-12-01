@@ -25,6 +25,7 @@
  *   npx tsx scripts/import-cj-feed.ts --file ./tmp/feeds/DHGate-shopping-20261121.zip
  *   npx tsx scripts/import-cj-feed.ts --file tests/fixtures/cj-sample-shopping.csv --dry-run
  *   npx tsx scripts/import-cj-feed.ts --file <zip> --limit 1000 --only-with-gtin
+ *   npx tsx scripts/import-cj-feed.ts --file <zip> --live
  *   npm run import:cj-feed -- --file ./tmp/feeds/DHGate-shopping-20261121.zip
  *
  * Flags:
@@ -34,7 +35,14 @@
  *   --advertiser-name <name> default "DHGate"
  *   --limit <n>          stop after n ACCEPTED rows (0 = no limit)
  *   --only-with-gtin     skip rows without a GS1-valid GTIN
- *   --dry-run            parse + filter only, no database writes
+ *   --live               write to the database (REQUIRED for any
+ *                        write). WITHOUT --live the run is a dry
+ *                        run: parse + filter only, no database
+ *                        writes (Cycle 4, M-96 — dry-run is the
+ *                        default, --live is explicit opt-in).
+ *   --dry-run            accepted for backward compatibility;
+ *                        dry-run is already the default, so this
+ *                        flag changes nothing.
  *
  * Exit code 0 on success, 1 on any fatal error.
  */
@@ -51,6 +59,7 @@ import {
   type TransformContext,
 } from '@/lib/offers/cj-feed-transform';
 import { upsertMerchantOffers } from '@/lib/offers/cj-upsert';
+import { countDuplicateGtinRows } from '@/lib/offers/cj-duplicates';
 import type { MerchantOfferRow } from '@/lib/offers/types';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
 
@@ -68,6 +77,14 @@ export interface ImportStats {
   errors: number;
   /** Rows that would have been upserted (dry-run only). */
   wouldUpsert: number;
+  /**
+   * Phase 2 — rows that are later occurrences of a GTIN already
+   * seen in the same batch (lib/offers/cj-duplicates.ts). Two
+   * sellers can legitimately list the same GTIN, so duplicates
+   * are counted, never dropped: the count says how many offers
+   * share a product with an earlier offer in the run.
+   */
+  duplicateGtins: number;
 }
 
 interface CliOptions {
@@ -80,7 +97,8 @@ interface CliOptions {
   dryRun: boolean;
 }
 
-function parseArgs(argv: string[]): CliOptions {
+/** Exported for tests: the CLI default is dry-run (M-96). */
+export function parseArgs(argv: string[]): CliOptions {
   const get = (flag: string, fallback: string): string => {
     const idx = argv.indexOf(flag);
     return idx >= 0 && argv[idx + 1] !== undefined ? argv[idx + 1] : fallback;
@@ -101,7 +119,12 @@ function parseArgs(argv: string[]): CliOptions {
     advertiserName: get('--advertiser-name', 'DHGate'),
     limit,
     onlyWithGtin: argv.includes('--only-with-gtin'),
-    dryRun: argv.includes('--dry-run'),
+    // Cycle 4 (M-96) — dry-run is the DEFAULT: a bare invocation
+    // parses + filters only and writes nothing. A database write
+    // needs the explicit --live flag (plus the existing
+    // CJ_PSA_APPROVED / is_public_live gates). --dry-run is still
+    // accepted for backward compatibility (it changes nothing).
+    dryRun: !argv.includes('--live'),
   };
 }
 
@@ -118,7 +141,7 @@ export async function importCjFeed(options: CliOptions): Promise<ImportStats> {
   if (!options.dryRun && !supabase) {
     throw new Error(
       'Supabase service client is not configured (SUPABASE_SERVICE_ROLE_KEY is missing). ' +
-        'The importer writes through the service role only — set the key or use --dry-run.',
+        'The importer writes through the service role only — set the key and pass --live to write.',
     );
   }
 
@@ -154,6 +177,7 @@ export async function importCjFeed(options: CliOptions): Promise<ImportStats> {
     withIdentifier: 0,
     errors: 0,
     wouldUpsert: 0,
+    duplicateGtins: 0,
   };
 
   let batch: MerchantOfferRow[] = [];
@@ -163,6 +187,13 @@ export async function importCjFeed(options: CliOptions): Promise<ImportStats> {
     if (batch.length === 0) return;
     const rows = batch;
     batch = [];
+    // Phase 2 — duplicate GTINs inside one batch are counted,
+    // never silently merged: two sellers can legitimately list
+    // the same GTIN, so a duplicate is a catalog-identity signal
+    // (same product, two listings), not a reason to drop a row.
+    // The count runs before the dry-run branch so --dry-run
+    // reports the same number as a live run.
+    stats.duplicateGtins += countDuplicateGtinRows(rows);
     if (options.dryRun) {
       stats.wouldUpsert += rows.length;
       return;

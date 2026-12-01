@@ -16,6 +16,8 @@
  * and renders with no freshness stamp, its honest-empty path).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
@@ -216,5 +218,25 @@ describe('Methodology page — affiliate disclosure section', () => {
     const section = disclosureSection(html);
     expect(section).not.toContain(AMAZON_SENTENCE);
     expect(section).toContain('No affiliate tag is currently configured');
+  });
+});
+
+describe('Product page — affiliate disclosure is server-rendered (Cycle 5, M-84)', () => {
+  it('the server page passes the env-derived flag into the client component', () => {
+    const page = readFileSync(
+      join(process.cwd(), 'app/products/[slug]/page.tsx'),
+      'utf8'
+    );
+    expect(page).toContain('isGeoAffiliateEnabled');
+    expect(page).toContain('initialAffiliateEnabled={isGeoAffiliateEnabled()}');
+  });
+
+  it('the client component seeds its disclosure flag from the server prop', () => {
+    const client = readFileSync(
+      join(process.cwd(), 'components/products/product-detail-client.tsx'),
+      'utf8'
+    );
+    expect(client).toContain('initialAffiliateEnabled');
+    expect(client).toContain('useState(\n    initialAffiliateEnabled ?? false\n  )');
   });
 });

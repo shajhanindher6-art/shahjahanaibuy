@@ -25,6 +25,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Package } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 
 export interface GalleryImage {
   id: string;
@@ -43,7 +44,13 @@ export function ProductGallery({ images, fallbackImageUrl, productName }: Produc
   // Primary first, then the recorded sort order (the API already
   // orders by sort_order, so this only promotes the primary).
   const ordered = useMemo(() => {
-    const rows = (images ?? []).filter((img) => typeof img.url === 'string' && img.url.length > 0);
+    // Phase 4 (Audit 3): the old filter was truthiness-only — an
+    // http:/data:/IP-literal stored URL rendered raw. The render
+    // gate drops unrenderable URLs; an empty gallery falls back to
+    // the placeholder, never to a broken image.
+    const rows = (images ?? []).filter(
+      (img) => typeof img.url === 'string' && isRenderableImageUrl(img.url)
+    );
     return [...rows].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
   }, [images]);
 
@@ -58,7 +65,11 @@ export function ProductGallery({ images, fallbackImageUrl, productName }: Produc
   }, [ordered.length, productName]);
 
   const selectedImage = ordered[selected] ?? null;
-  const mainUrl = selectedImage ? selectedImage.url : fallbackImageUrl;
+  const mainUrl = selectedImage
+    ? selectedImage.url
+    : fallbackImageUrl && isRenderableImageUrl(fallbackImageUrl)
+      ? fallbackImageUrl
+      : undefined;
   const mainAlt = selectedImage?.altText ?? productName;
 
   return (
@@ -76,7 +87,13 @@ export function ProductGallery({ images, fallbackImageUrl, productName }: Produc
             // attributes only give the browser the aspect ratio.
             width={550}
             height={320}
-            loading="lazy"
+            // SEO Batch 2 (L-11): the hero/first image is above the
+            // fold, so it loads eager (the default) — the old
+            // loading="lazy" delayed the largest visible image.
+            // fetchpriority="high" is intentionally NOT set:
+            // @types/react 18.2 has no fetchPriority on
+            // ImgHTMLAttributes, so it would fail tsc. Thumbnails
+            // below keep loading="lazy".
             decoding="async"
             onError={() => setImageFailed(true)}
             className="h-full w-full object-cover"

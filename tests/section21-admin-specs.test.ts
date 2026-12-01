@@ -299,6 +299,53 @@ describe('PATCH /api/v1/admin/products/[id]/specs — correction (K12)', () => {
     expect(state.auditInserts).toHaveLength(1);
     expect(state.auditInserts[0].action).toBe('product_specs_update');
   });
+
+  it('cross-site Origin → 403, nothing written (B3 M-2, CSRF parity)', async () => {
+    // The direct checkCsrfOrigin call every other admin mutation
+    // carries: a browser cross-site POST always sends a mismatched
+    // Origin, so it is rejected before auth or any write.
+    asAdmin();
+    state.product = LAPTOP_PRODUCT;
+    const res = await PATCH(
+      new NextRequest('http://localhost/api/v1/admin/products/prod-1/specs', {
+        method: 'PATCH',
+        headers: {
+          'x-forwarded-for': '203.0.113.32',
+          'content-type': 'application/json',
+          origin: 'https://evil.example',
+        },
+        body: JSON.stringify({
+          entries: [{ key: 'ram', value: '16', unit: 'GB' }],
+          source: 'manual-intake',
+        }),
+      }),
+      PARAMS
+    );
+    expect(res.status).toBe(403);
+    expect(state.auditInserts).toHaveLength(0);
+  });
+
+  it('same-site Origin → proceeds (B3 M-2)', async () => {
+    asAdmin();
+    state.product = LAPTOP_PRODUCT;
+    const res = await PATCH(
+      new NextRequest('http://localhost/api/v1/admin/products/prod-1/specs', {
+        method: 'PATCH',
+        headers: {
+          'x-forwarded-for': '203.0.113.33',
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          entries: [{ key: 'ram', value: '16', unit: 'GB' }],
+          source: 'manual-intake',
+        }),
+      }),
+      PARAMS
+    );
+    expect(res.status).toBe(200);
+    expect(state.auditInserts).toHaveLength(1);
+  });
 });
 
 describe('validateSpecCorrection — pure template gate (K12)', () => {

@@ -7,13 +7,19 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { DealScoreBadge } from '@/components/products/deal-score-badge';
 import { StalePriceBadge } from '@/components/products/stale-price-badge';
-import { Price } from '@/components/region/price';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  fxEstimateLine,
+} from '@/lib/cheapest-price';
+import type { CheapestPriceInCurrency } from '@/services/products';
 import {
   priceVerificationLabel,
   normalizePriceVerificationStatus,
 } from '@/services/price-verification';
 import type { PriceStateResult } from '@/lib/verification/price-state';
 import { cn } from '@/lib/utils';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 
 export interface ProductCardData {
   id: string;
@@ -23,6 +29,26 @@ export interface ProductCardData {
   category: string | null;
   imageUrl: string | null;
   description?: string | null;
+  /**
+   * H-06 Task 2 — cheapest in-stock listing per original currency
+   * (services/products.ts `LowestMerchantPrice.cheapestByCurrency`).
+   * When present, the card renders ONE honest line per currency
+   * (original price + its currency code) plus, only where an
+   * estimate exists, the FX-estimated USD comparison marked "≈"
+   * with its source + feed date. A currencyAssumed entry is
+   * labelled "currency not recorded", never rendered as verified
+   * USD. This is the preferred price shape — every caller that
+   * reads getLowestMerchantPrices passes it.
+   */
+  cheapestByCurrency?: CheapestPriceInCurrency[];
+  /**
+   * Legacy single price with NO recorded currency (price_history
+   * latest price, used by the brand/category/wishlist pages and
+   * the similar-products API cast). Rendered with the
+   * "currency not recorded" label, never as USD and never through
+   * the USD <Price> renderer. Only used when `cheapestByCurrency`
+   * is absent/empty — the per-currency list always wins.
+   */
   price?: number | null;
   /** Merchants with this product in stock (0 = unknown / none recorded). */
   merchantCount?: number | null;
@@ -71,6 +97,12 @@ interface ProductCardProps {
 
 export function ProductCard({ product, href, className, showReason }: ProductCardProps) {
   const link = href ?? `/products/${product.slug}`;
+  // H-06 Task 2 — rendering rule: one honest line per original
+  // currency from `cheapestByCurrency` (preferred); the legacy
+  // bare `price` renders only when no per-currency list exists,
+  // labelled "currency not recorded", never as USD.
+  const entries = product.cheapestByCurrency ?? [];
+  const hasPrice = entries.length > 0 || product.price != null;
   // A dead image URL (e.g. the Lenovo ThinkPad X1 image in Similar
   // Products) used to render as a broken-image icon. Fall back to the
   // same Package placeholder used when there is no image at all.
@@ -80,7 +112,10 @@ export function ProductCard({ product, href, className, showReason }: ProductCar
     <Card className={cn('group cursor-pointer overflow-hidden transition-all hover:shadow-lg hover:border-blue-200 focus-within:ring-2 focus-within:ring-blue-600 dark:hover:border-blue-800', className)}>
       <Link href={link} aria-label={`View ${product.name}`} className="block focus-visible:outline-none">
         <div className="relative h-40 overflow-hidden bg-muted">
-          {product.imageUrl && !imageFailed ? (
+          {/* Phase 4 (Audit 3): render gate — an unrenderable stored
+              URL (http:/data:/IP-literal) shows the placeholder,
+              never a raw <img> to an unsafe host. */}
+          {product.imageUrl && isRenderableImageUrl(product.imageUrl) && !imageFailed ? (
             // eslint-disable-next-line @next/next/no-img-element -- remote merchant image (possibly null); next/image remotePatterns allows only Unsplash + Pexels
             <img
               src={product.imageUrl}
@@ -144,24 +179,62 @@ export function ProductCard({ product, href, className, showReason }: ProductCar
           {product.description && (
             <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{product.description}</p>
           )}
-          {product.price != null && (
+          {/* H-06 Task 2 — one line per original currency. Each
+              line shows the ORIGINAL recorded price in its own
+              currency (never converted, never compared across
+              currencies); an assumed currency is labelled
+              "currency not recorded". The FX-estimated USD
+              comparison renders underneath, only where an estimate
+              exists, marked "≈" with its source + feed date. A
+              product with no in-stock listing shows no price at
+              all, never a guessed one. */}
+          {entries.length > 0 ? (
+            <div className="mt-2 space-y-1">
+              {entries.map((entry) => {
+                const estimate = fxEstimateLine(entry);
+                return (
+                  <div key={entry.currencyCode}>
+                    <p className="text-lg font-bold text-blue-600">
+                      {formatAmountInCurrency(entry.price, entry.currencyCode)}
+                      {entry.currencyAssumed && (
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">
+                          · {CURRENCY_NOT_RECORDED_LABEL}
+                        </span>
+                      )}
+                      {entry.merchantCount > 0 && (
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">
+                          at {entry.merchantCount}{' '}
+                          {entry.merchantCount === 1 ? 'store' : 'stores'}
+                        </span>
+                      )}
+                    </p>
+                    {estimate !== null && (
+                      <p className="text-xs font-normal text-muted-foreground">
+                        {estimate} (FX estimate)
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : product.price != null ? (
             <p className="mt-2 text-lg font-bold text-blue-600">
-              <Price usd={product.price} />
-              {/* Section 14, chunk 5: how many merchants have it in
-                  stock, from real merchant_products rows. Shown only
-                  when the count is recorded (> 0); a card without a
-                  recorded count shows no claim. */}
+              {formatAmountInCurrency(product.price, 'USD')}
+              <span className="ml-2 text-xs font-normal text-muted-foreground">
+                · {CURRENCY_NOT_RECORDED_LABEL}
+              </span>
               {product.merchantCount != null && product.merchantCount > 0 && (
                 <span className="ml-2 text-xs font-normal text-muted-foreground">
-                  at {product.merchantCount} {product.merchantCount === 1 ? 'store' : 'stores'}
+                  at {product.merchantCount}{' '}
+                  {product.merchantCount === 1 ? 'store' : 'stores'}
                 </span>
               )}
             </p>
-          )}
+          ) : null}
           {/* Section 16, item 9: stale-price badge + age-in-days
               under the price (nothing when the freshness is
               unknown). Only meaningful next to a shown price. */}
-          {product.price != null && (
+          {hasPrice && (
             <div className="mt-1">
               <StalePriceBadge dataFreshness={product.dataFreshness} />
             </div>
@@ -171,7 +244,7 @@ export function ProductCard({ product, href, className, showReason }: ProductCar
               a status (the /products list does, from the cheapest
               listing). Never claims "live"; the full label with
               the check date lives on the product detail page. */}
-          {product.price != null && product.priceVerificationStatus && (
+          {hasPrice && product.priceVerificationStatus && (
             <p className="mt-1 text-xs text-muted-foreground">
               {priceVerificationLabel(
                 normalizePriceVerificationStatus(product.priceVerificationStatus),
@@ -184,7 +257,7 @@ export function ProductCard({ product, href, className, showReason }: ProductCar
               caller supplied the derived state (the /products list
               and brand pages do, from getProducts). A stale or
               unverified price never reads as current here. */}
-          {product.price != null && product.priceState && (
+          {hasPrice && product.priceState && (
             <p className="mt-1 text-xs text-muted-foreground">
               Price state: <strong>{product.priceState.label}</strong> —{' '}
               {product.priceState.reason}

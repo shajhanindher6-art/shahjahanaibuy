@@ -43,7 +43,7 @@ export function RefurbishedList({ listings }: { listings: RefurbishedListing[] }
                   <a
                     href={listing.listingUrl}
                     target="_blank"
-                    rel="noopener noreferrer"
+                    rel="nofollow sponsored noopener noreferrer"
                     className="font-medium hover:underline"
                   >
                     {listing.merchantName}

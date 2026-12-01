@@ -493,7 +493,18 @@ describe('Section 20 #9 — intake GTIN leg (same GTIN, different slug)', () => 
 });
 
 describe('Section 20 #9 — findDuplicate pipeline legs', () => {
-  /** Fake client: GTIN/slug lookups via maybeSingle, brand leg via a thenable. */
+  /** Fake client: GTIN/slug lookups via maybeSingle, brand leg via a thenable.
+   *
+   * Phase 4 (M2): findDuplicate no longer calls `.maybeSingle()` on the
+   * GTIN/slug legs — it awaits the chain (`.limit(2)`), so the hits must
+   * come back through `then`. This fake tracks the last filtered column
+   * and answers per-leg: a GTIN/slug hit only when that leg ran with a
+   * hit configured, brand rows only for the brand legs. A filter-blind
+   * `then` would let a brand row false-match as a slug hit (the slug
+   * leg accepts any returned row). The full fix is migrating this fake
+   * to the shared filter-faithful helper (tests/helpers/fake-supabase.ts);
+   * that migration is a Phase 5 item — this keeps the fake honest about
+   * which leg it is answering. */
   function pipelineClient(options: {
     gtinHit?: boolean;
     slugHit?: boolean;
@@ -504,6 +515,16 @@ describe('Section 20 #9 — findDuplicate pipeline legs', () => {
       from(table: string) {
         void table;
         return new (class extends FakeBuilder {
+          private lastEq: string | null = null;
+          private lastIlike: string | null = null;
+          eq(col?: string): this {
+            this.lastEq = col ?? null;
+            return this;
+          }
+          ilike(col?: string): this {
+            this.lastIlike = col ?? null;
+            return this;
+          }
           maybeSingle(): Promise<{ data: Row | null; error: { message: string } | null }> {
             if (table === 'products' && options.gtinHit) {
               return Promise.resolve({ data: { id: 'existing-gtin' }, error: null });
@@ -516,6 +537,18 @@ describe('Section 20 #9 — findDuplicate pipeline legs', () => {
           then(
             onFulfilled: (value: { data: Row[] | null; error: { message: string } | null }) => unknown
           ): Promise<unknown> {
+            if (this.lastEq === 'gtin') {
+              return Promise.resolve({
+                data: options.gtinHit ? [{ id: 'existing-gtin' }] : [],
+                error: null,
+              }).then(onFulfilled);
+            }
+            if (this.lastEq === 'slug') {
+              return Promise.resolve({
+                data: options.slugHit ? [{ id: 'existing-slug' }] : [],
+                error: null,
+              }).then(onFulfilled);
+            }
             if (options.brandError) {
               return Promise.resolve({
                 data: null,
@@ -779,7 +812,9 @@ describe('Section 20 #21 — CSV rows default to unverified', () => {
   });
 
   it('the intake UI says plainly that CSV rows are unverified and do not count toward the 50 verified', () => {
-    const page = readRepoFile('app/admin/intake/page.tsx');
+    // B7: the intake UI moved to page-client.tsx behind a server
+    // wrapper (page.tsx) that calls requireAdminPage().
+    const page = readRepoFile('app/admin/intake/page-client.tsx');
     expect(page).toContain('unverified — they do not count toward the 50 verified products');
     expect(page).toContain('Manual CSV can add unlimited unverified rows only (max 1,000 per batch)');
     expect(page).toContain('does not count toward the 50 verified products');
@@ -787,7 +822,18 @@ describe('Section 20 #21 — CSV rows default to unverified', () => {
 
   it('the intake API stamps the manual-intake verification on approve', () => {
     const route = readRepoFile('app/api/v1/admin/intake/route.ts');
-    expect(route).toContain('priceVerificationForIntakeSource');
+    // Phase 5 (C1 reconciliation): the route no longer calls the
+    // pure mapper priceVerificationForIntakeSource on approve —
+    // that mapper never verified anything, it only mapped a
+    // source to a stamp. Rows are now born UNVERIFIED
+    // (unverified-first insert) and only the 9-point gate
+    // (markProductVerified, run on the live rows after insert)
+    // may confer 'verified' — which it refuses for manual-intake.
+    // The guarded behaviour is unchanged: manual rows stamp
+    // unverified on approve.
+    expect(route).toContain('markProductVerified');
+    expect(route).toContain("priceVerificationStatus: 'unverified' as const");
     expect(route).toContain("source: INTAKE_SOURCE");
+    expect(route).not.toContain('priceVerificationForIntakeSource');
   });
 });

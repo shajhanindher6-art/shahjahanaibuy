@@ -21,6 +21,14 @@ import { logger } from '@/lib/config/logger';
 // map is the live gate. It is per-instance, like the repo's other
 // in-memory counters — stated, not hidden.
 //
+// Cycle 4 (M-90) — a fresh instance no longer starts with every
+// breaker closed: hydrateProviderBreakers() (below) seeds this
+// map from the durable provider_health rows at the start of the
+// refresh chains, so the gate agrees with the DB across deploys
+// and instances. No new table was needed — provider_health
+// (migration 007) already stores consecutive_failures,
+// circuit_opened_at, and status 'circuit_open'.
+//
 // Half-open: once open, the breaker stays open for 60s, then one
 // probe call is allowed through. A probe success closes it; a
 // probe failure re-opens it immediately. Without the probe window
@@ -76,9 +84,90 @@ export function isProviderCircuitOpen(providerKey: string, nowMs: number = Date.
   return getProviderBreakerState(providerKey, nowMs).open;
 }
 
-/** Test-only reset of the in-memory breaker states. */
+/** Providers whose breaker state was seeded from the DB (M-90 hydration marker). */
+const hydratedProviders = new Set<string>();
+
+/**
+ * Test-only reset of the in-memory breaker states.
+ *
+ * Cycle 4 (M-90) — the same reset must also clear the hydration
+ * marker below, so a test that hydrates, resets, and re-hydrates
+ * sees fresh DB state instead of a stale "already hydrated" flag.
+ */
 export function resetProviderBreakers(): void {
   breakerStates.clear();
+  hydratedProviders.clear();
+}
+
+/**
+ * Cycle 4 (M-90) — hydrate the in-memory breaker from the DURABLE
+ * record. The register's premise ("no durable breaker store")
+ * was half wrong: `provider_health` (migration 007) already
+ * stores `consecutive_failures`, `circuit_opened_at`, and
+ * `status = 'circuit_open'` on every recordProviderHealth call,
+ * so the state DOES survive redeploy — but nothing ever READ it
+ * back, so a fresh instance (or a new serverless container)
+ * started with every breaker closed even while the DB said a
+ * provider was circuit-open. That is the actual gap, and this
+ * closes it: seed the in-memory map from the DB rows before a
+ * refresh chain runs, so all instances agree on the breaker
+ * state. No migration is needed — the table already exists.
+ *
+ * Best-effort and never throwing: a missing table (007
+ * unapplied) or any read error leaves the in-memory state
+ * untouched. Only rows that are actually open
+ * (consecutive_failures >= threshold, or status circuit_open)
+ * are seeded; healthy rows leave the map at zero. A seeded
+ * breaker keeps the 60s cooldown from its recorded openedAt,
+ * so a long-open breaker hydrates half-open (probe allowed),
+ * exactly as if the same instance had opened it.
+ *
+ * Returns the number of providers hydrated (0 when the table
+ * is missing or nothing is open).
+ */
+export async function hydrateProviderBreakers(
+  supabase: AnySupabaseClient
+): Promise<number> {
+  try {
+    const { data, error } = await supabase
+      .from('provider_health')
+      .select('provider_key, consecutive_failures, circuit_opened_at, status')
+      .gte('consecutive_failures', 0)
+      .limit(100);
+    if (error || !data) return 0;
+    let hydrated = 0;
+    for (const row of data as Array<{
+      provider_key: string;
+      consecutive_failures: number | null;
+      circuit_opened_at: string | null;
+      status: string | null;
+    }>) {
+      const failures = row.consecutive_failures ?? 0;
+      const isOpen =
+        failures >= PROVIDER_CIRCUIT_BREAKER_THRESHOLD ||
+        row.status === 'circuit_open';
+      if (!isOpen) continue;
+      const record = getBreakerRecord(row.provider_key);
+      // A status of 'circuit_open' with a low counter still means
+      // open: force the mirror to the threshold (same rule as
+      // recordProviderHealth's explicit circuit_open branch).
+      const seededFailures =
+        row.status === 'circuit_open'
+          ? Math.max(failures, PROVIDER_CIRCUIT_BREAKER_THRESHOLD)
+          : failures;
+      record.consecutiveFailures = Math.max(record.consecutiveFailures, seededFailures);
+      if (record.openedAt === null) {
+        record.openedAt = row.circuit_opened_at
+          ? new Date(row.circuit_opened_at).getTime()
+          : Date.now();
+      }
+      hydratedProviders.add(row.provider_key);
+      hydrated += 1;
+    }
+    return hydrated;
+  } catch {
+    return 0;
+  }
 }
 
 /** Write side, called by recordProviderHealth below. Exported for tests. */

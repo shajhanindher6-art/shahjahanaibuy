@@ -167,7 +167,10 @@ function parsePrice(value: unknown, currency: unknown): {
       ? Number(value)
       : Number.NaN;
   return {
-    price: Number.isFinite(parsed) && parsed >= 0 ? parsed : null,
+    // Phase 4 (security, H4): a $0 price is not a price — a
+    // free / placeholder listing must never be recorded or
+    // stamped verified. Only a strictly positive price parses.
+    price: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
     currency:
       typeof currency === 'string' && currency.trim().length > 0
         ? currency.trim()

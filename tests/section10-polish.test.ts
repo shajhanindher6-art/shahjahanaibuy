@@ -33,7 +33,7 @@ describe('Section 10 — header search + mobile nav', () => {
 
 describe('Section 10 — shareable search (?q=)', () => {
   it('search page reads ?q= from the URL', () => {
-    const page = read('app/search/page.tsx');
+    const page = read('components/search/search-page-client.tsx');
     expect(page).toContain('useSearchParams');
     expect(page).toContain("searchParams.get('q')");
   });

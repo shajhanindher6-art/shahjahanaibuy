@@ -218,4 +218,5 @@ agentic checkout is out of scope for SmartBuy.
 | `--advertiser-name <name>` | default `DHGate` |
 | `--limit <n>` | stop after n ACCEPTED rows (0 = no limit) |
 | `--only-with-gtin` | skip rows without a GS1-valid GTIN |
-| `--dry-run` | parse + filter only, no database writes |
+| `--live` | write to the database (REQUIRED for any write — dry-run is the default, Cycle 4 M-96) |
+| `--dry-run` | accepted for backward compatibility; dry-run is already the default |

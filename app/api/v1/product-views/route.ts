@@ -20,6 +20,7 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { apiSuccess, badRequest, internalError } from '@/lib/api/responses';
 import { logApiRequest, requireAuth, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { getLowestMerchantPrices } from '@/services/products';
+import { recordedUsdEntry } from '@/lib/cheapest-price';
 import type { RecentlyViewedItem } from '@/lib/recently-viewed';
 
 import { logApiError } from '@/lib/api/error-logging';
@@ -74,6 +75,13 @@ export async function GET(request: NextRequest) {
     for (const productId of productIds) {
       const row = byId.get(productId);
       if (!row) continue;
+      // H-06 Task 2 — the item carries the full per-currency
+      // cheapest list so the strip can render honestly. The legacy
+      // `price` field is kept for backward compatibility and is
+      // defined ONLY as the recorded-USD entry's price (null when
+      // there is no recorded USD entry — even when other
+      // currencies exist); it is never a mixed-currency number.
+      const lowest = prices.get(productId);
       items.push({
         id: productId,
         slug: String(row.slug),
@@ -81,7 +89,8 @@ export async function GET(request: NextRequest) {
         brand: (row.brand as string | null) ?? null,
         category: (row.category as string | null) ?? null,
         imageUrl: (row.image_url as string | null) ?? null,
-        price: prices.get(productId)?.price ?? null,
+        price: recordedUsdEntry(lowest)?.price ?? null,
+        cheapestByCurrency: lowest?.cheapestByCurrency ?? [],
         viewedAt: latestByProduct.get(productId) ?? new Date().toISOString(),
       });
     }

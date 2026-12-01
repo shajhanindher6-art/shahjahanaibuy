@@ -21,6 +21,8 @@
  * /api/v1/product-views) and says "Synced to your account".
  */
 
+import type { CheapestPriceInCurrency } from '@/services/products';
+
 export interface RecentlyViewedItem {
   id: string;
   slug: string;
@@ -28,8 +30,24 @@ export interface RecentlyViewedItem {
   brand: string | null;
   category: string | null;
   imageUrl: string | null;
-  /** Last known price in USD, or null when unknown. */
+  /**
+   * H-06 Task 2 — legacy single price, kept for backward
+   * compatibility with stored guest items: the price of the
+   * RECORDED-USD per-currency entry only, or null when there is
+   * no recorded USD entry. Never a mixed-currency number: a
+   * product priced only in EUR/GBP/… reads as null here, and its
+   * real prices live in `cheapestByCurrency`. Old guest items
+   * stored before Task 2 carry a price whose currency was never
+   * recorded — the strip renders those with the
+   * "currency not recorded" label, never as verified USD.
+   */
   price: number | null;
+  /**
+   * Cheapest in-stock listing per original currency (H-06 Task 2).
+   * Absent on old stored items; the strip then falls back to the
+   * legacy `price` rendering with the not-recorded label.
+   */
+  cheapestByCurrency?: CheapestPriceInCurrency[];
   viewedAt: string;
 }
 
@@ -88,6 +106,7 @@ export function recordRecentlyViewed(item: {
   category?: string | null;
   imageUrl?: string | null;
   price?: number | null;
+  cheapestByCurrency?: CheapestPriceInCurrency[];
 }): void {
   if (!item.id || !item.slug || !item.name) return;
   const entry: RecentlyViewedItem = {
@@ -101,6 +120,7 @@ export function recordRecentlyViewed(item: {
       typeof item.price === 'number' && Number.isFinite(item.price)
         ? item.price
         : null,
+    ...(item.cheapestByCurrency ? { cheapestByCurrency: item.cheapestByCurrency } : {}),
     viewedAt: new Date().toISOString(),
   };
   const next = [

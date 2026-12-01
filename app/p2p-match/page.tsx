@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
+import { SiteHeader } from '@/components/layout/site-header';
+import { SiteFooter } from '@/components/layout/site-footer';
 import { TravelerMatcher } from '@/components/p2p/traveler-matcher';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 
@@ -12,7 +14,7 @@ import { PageJsonLd } from '@/components/seo/page-json-ld';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Traveler luggage matcher — SmartBuy AI',
+  title: 'Traveler luggage matcher',
   description:
     'Simulate how traveler-assisted delivery could compare with standard international shipping — no real travelers, no real transport, no real people contacted.',
   alternates: {
@@ -36,7 +38,11 @@ export const metadata: Metadata = {
 
 export default function TravelerMatchPage() {
   return (
-    <main className="mx-auto max-w-4xl px-4 py-8">
+    <div className="flex min-h-screen flex-col">
+      {/* M-48: this page had no site chrome — header/footer now
+          render here, as on the other public pages. */}
+      <SiteHeader />
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8">
       {/* Section 16, item 14: page-level JSON-LD (WebPage + BreadcrumbList). */}
       <PageJsonLd
         name="Traveler luggage matcher"
@@ -52,6 +58,8 @@ export default function TravelerMatchPage() {
       <div className="mt-6">
         <TravelerMatcher />
       </div>
-    </main>
+      </main>
+      <SiteFooter />
+    </div>
   );
 }

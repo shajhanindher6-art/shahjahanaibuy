@@ -105,11 +105,17 @@ interface SubscriberRow {
 
 async function fetchTopDeals(supabase: AnySupabaseClient): Promise<unknown[]> {
   try {
+    // Phase 5.5 Task A — an emailed deal is a live offer the
+    // moment it lands in an inbox, so the same strict expiry rule
+    // as getDeals applies here: end_at strictly after now
+    // (end_at == now counts as expired). No expiry filter here
+    // used to mean expired demo deals were emailed as live offers.
     const { data, error } = await supabase
       .from('deals')
       .select('id, title, discount_type, discount_value, end_at')
       .eq('active', true)
       .is('deleted_at', null)
+      .gt('end_at', new Date().toISOString())
       .order('discount_value', { ascending: false })
       .limit(5);
     if (error || !data) return [];

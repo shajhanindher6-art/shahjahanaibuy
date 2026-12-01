@@ -167,7 +167,7 @@ import { POST as refreshPOST } from '@/app/api/v1/prices/refresh/route';
 
 beforeEach(() => {
   resetStore();
-  process.env.CRON_SECRET = 'test-secret';
+  process.env.CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
   serviceMocks.createServiceClient.mockReturnValue(fakeClient);
   // No eBay merchant row → the eBay step returns 'merchant-missing'
   // after one merchants read and never touches merchant_products.
@@ -222,7 +222,7 @@ describe('shared refresh reads (item 31)', () => {
   it('reads merchant_products and price_history ONCE each for the whole run', async () => {
     const req = new NextRequest('http://localhost/api/v1/prices/refresh', {
       method: 'POST',
-      headers: { authorization: 'Bearer test-secret', 'x-real-ip': '203.0.113.98' },
+      headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': '203.0.113.98' },
     });
     const res = await refreshPOST(req);
     expect(res.status).toBe(200);

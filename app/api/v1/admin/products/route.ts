@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
       verification: params.get('verification') ?? undefined,
       page: Number(params.get('page') ?? 1),
       pageSize: Number(params.get('pageSize') ?? 20),
-    });
+    }, { adminUserId: auth.userId });
     return apiSuccess(result);
   } catch (err) {
     logApiError(err, { request, route: 'admin.products.list', status: 500 });

@@ -1,4 +1,5 @@
 'use client';
+import dynamic from 'next/dynamic';
 import { SiteHeader } from '@/components/layout/site-header';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 import { SiteFooter } from '@/components/layout/site-footer';
@@ -13,11 +14,27 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
-import { PriceAlertDialog } from '@/components/products/price-alert-dialog';
+// Phase 5 (WS5): PriceAlertDialog is interaction-gated (it only
+// opens on click) and its static import pulled posthog-js (~118 kB
+// gzip, via components/analytics/track-event.ts) plus the Radix
+// dialog/select deps (~31 kB gzip) into /compare's First Load JS
+// (514 kB vs the ≤400 kB warning budget). Dynamic with SSR kept —
+// the trigger button still server-renders, so the empty-state,
+// mobile-card and matrix placements are unchanged; the dialog JS
+// loads on demand. Same pattern the product page already uses for
+// this exact dialog (components/products/product-detail-client.tsx).
+const PriceAlertDialog = dynamic(
+  () =>
+    import('@/components/products/price-alert-dialog').then(
+      (m) => m.PriceAlertDialog
+    ),
+  { loading: () => <LoadingSpinner /> }
+);
 import { CompareMatrixSkeleton } from '@/components/ui/skeleton';
 import { ShareButtons } from '@/components/products/share-buttons';
 import { EmptyState } from '@/components/ui/empty-state';
 import { cn } from '@/lib/utils';
+import { stockBadgeForAvailabilities } from '@/lib/stock-display';
 import { fetchTimed } from '@/lib/fetch-timed';
 import { filterPointsByRange, type TrendPoint } from '@/lib/price-trend';
 import { gateTrendStats } from '@/lib/price-history-gates';
@@ -724,6 +741,12 @@ export default function ComparePage() {
                 const discount = bestDiscount(p.retailers);
                 const gap = priceGapLabel(minPrice, overallMin);
                 const range = priceRangeLabel(prices);
+                // Cycle 3 (M-61): three-state stock badge (see
+                // lib/stock-display.ts) — unknown availability is
+                // "Stock unknown", never "Out of Stock".
+                const stockBadge = stockBadgeForAvailabilities(
+                  p.retailers.map((r) => r.availability)
+                );
                 return (
                   <Card key={p.productId}>
                     <CardContent className="space-y-2 p-4">
@@ -804,9 +827,7 @@ export default function ComparePage() {
                         {p.retailers.length === 0 ? (
                           <Badge variant="secondary">No listings</Badge>
                         ) : (
-                          <Badge variant={p.retailers.some((r) => r.availability === 'in_stock') ? 'default' : 'destructive'}>
-                            {p.retailers.some((r) => r.availability === 'in_stock') ? 'In Stock' : 'Out of Stock'}
-                          </Badge>
+                          <Badge variant={stockBadge.variant}>{stockBadge.label}</Badge>
                         )}
                       </p>
                       {/* Section 19, Phase 5 (§12 #49/#57): warranty,
@@ -859,7 +880,7 @@ export default function ComparePage() {
                                 <a
                                   href={r.url}
                                   target="_blank"
-                                  rel="noopener noreferrer"
+                                  rel="nofollow sponsored noopener noreferrer"
                                   className="font-medium underline underline-offset-2"
                                 >
                                   {r.retailerName}
@@ -1073,7 +1094,7 @@ export default function ComparePage() {
                                   <a
                                     href={row.url}
                                     target="_blank"
-                                    rel="noopener noreferrer"
+                                    rel="nofollow sponsored noopener noreferrer"
                                     className="text-xs font-medium text-primary underline underline-offset-2"
                                   >
                                     Visit {name}
@@ -1187,9 +1208,16 @@ export default function ComparePage() {
                         {p.retailers.length === 0 ? (
                           <Badge variant="secondary">No listings</Badge>
                         ) : (
-                          <Badge variant={p.retailers.some((r) => r.availability === 'in_stock') ? 'default' : 'destructive'}>
-                            {p.retailers.some((r) => r.availability === 'in_stock') ? 'In Stock' : 'Out of Stock'}
-                          </Badge>
+                          // Cycle 3 (M-61): same three-state stock
+                          // badge as the card above — unknown
+                          // availability is "Stock unknown", never
+                          // "Out of Stock".
+                          (() => {
+                            const badge = stockBadgeForAvailabilities(
+                              p.retailers.map((r) => r.availability)
+                            );
+                            return <Badge variant={badge.variant}>{badge.label}</Badge>;
+                          })()
                         )}
                       </td>
                     ))}

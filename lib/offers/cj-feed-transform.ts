@@ -37,6 +37,7 @@
  */
 
 import { validateGtin } from '@/lib/gtin';
+import { validateImageUrl } from '@/lib/image-url';
 import type { MerchantOfferRow, OfferAvailability } from '@/lib/offers/types';
 
 /** Feed columns the importer reads (canonical, lowercase). */
@@ -211,17 +212,59 @@ export function normalizeGtinValue(value: string | null | undefined): string | n
   return result.valid ? result.normalized : null;
 }
 
-/** True when the value is a usable http(s) image URL (no fetch). */
+/**
+ * True when the value is a usable image URL (no fetch).
+ *
+ * Phase 4 (Audit 3): delegates to the canonical
+ * `validateImageUrl` (lib/image-url.ts) — the old local copy only
+ * checked protocol + non-empty hostname, so it accepted
+ * credential-bearing URLs, `localhost`, IP literals and unlimited
+ * lengths. One validator, one rule, in every feed path
+ * (cj-graphql.ts imports this function, so it inherits the same
+ * rule). Used for image_link AND affiliate link columns.
+ *
+ * Feed-only relaxation: `{ allowHttp: true }`. Merchant feeds
+ * commonly carry `http:` image_link values (Google's own sample
+ * feed does), and this transform drops the WHOLE ROW on an invalid
+ * image — a strict https rule here would silently lose a large
+ * share of the catalog over the image scheme alone. The http
+ * allowance is for feed data only: it is the AFFILIATE link
+ * (a click-through, never rendered as an image) and the
+ * feed-validity check below. It is NOT a storage guarantee.
+ *
+ * Phase 5 (WS2) — CORRECTION to the old comment here, which
+ * claimed "the storage validator and the render gate enforce
+ * https before any URL is stored": that was FALSE for this path.
+ * Nothing between this function and the `merchant_offers`
+ * upsert re-checked the scheme, so an `http:` image_link that
+ * passed this check was stored verbatim in `image_url`. The
+ * storage rule now lives in `isValidFeedImageUrl` below and is
+ * applied to the image column (only) in `transformFeedRow` /
+ * `toMerchantOfferRow`: an http image is stored as NULL and
+ * recorded (`imageUrlDroppedHttp`), never stored as a
+ * renderable URL. The render gate (`isRenderableImageUrl`) and
+ * the compare read path remain the second line of defence.
+ */
 export function isValidImageUrl(value: string | null | undefined): boolean {
   if (value == null) return false;
-  const trimmed = value.trim();
-  if (trimmed === '') return false;
-  try {
-    const url = new URL(trimmed);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '';
-  } catch {
-    return false;
-  }
+  return validateImageUrl(value, { allowHttp: true }).valid;
+}
+
+/**
+ * Phase 5 (WS2) — the STORAGE rule for feed image URLs:
+ * https-only, via the canonical `validateImageUrl` with no
+ * `allowHttp` relaxation. An `http:` feed image is real merchant
+ * data (not a malformed URL), so the transform keeps the row
+ * and stores `image_url: null` instead of dropping it — but the
+ * http URL itself must never reach `merchant_offers.image_url`,
+ * where a future compare UI could render it. `data:`,
+ * credential-bearing, IP-literal and over-long values are
+ * rejected by the same validator and still drop the row
+ * (`invalid-image`), exactly as before.
+ */
+export function isValidFeedImageUrl(value: string | null | undefined): boolean {
+  if (value == null) return false;
+  return validateImageUrl(value).valid;
 }
 
 export interface TransformContext {
@@ -247,6 +290,16 @@ export interface TransformResult {
   skipReason: string | null;
   /** True when the record carries a GS1-valid GTIN or a non-empty MPN. */
   hasIdentifier: boolean;
+  /**
+   * Phase 5 (WS2) — true only when the record's image was a
+   * well-formed `http:` URL that passed the feed-validity check
+   * but failed the https-only storage rule, so the row was kept
+   * with `image_url: null` instead of storing the http URL.
+   * False/undefined means the stored `image_url` is either a
+   * valid https URL or the row was skipped. The importer can
+   * count this flag; no http image URL is ever stored.
+   */
+  imageUrlDroppedHttp?: boolean;
 }
 
 function cell(record: FeedRecord, field: CjFeedColumn): string | undefined {
@@ -293,6 +346,15 @@ export function transformFeedRow(record: FeedRecord, ctx: TransformContext): Tra
   if (!isValidImageUrl(imageUrl)) {
     return { row: null, skipReason: 'invalid-image', hasIdentifier: false };
   }
+  // Phase 5 (WS2) — the feed-validity check above still accepts
+  // http: (affiliate links need it, and a feed image is not
+  // malformed for being http:). The STORAGE rule is https-only:
+  // an http image is kept as a row but stored as image_url null,
+  // and the downgrade is recorded on the result. The http URL
+  // itself never reaches merchant_offers.image_url.
+  const imageUrlIsHttps = isValidFeedImageUrl(imageUrl);
+  const storedImageUrl = imageUrlIsHttps ? imageUrl : null;
+  const imageUrlDroppedHttp = !imageUrlIsHttps;
 
   const gtin = normalizeGtinValue(cell(record, 'gtin'));
   const mpnRaw = cell(record, 'mpn')?.trim() ?? '';
@@ -346,7 +408,7 @@ export function transformFeedRow(record: FeedRecord, ctx: TransformContext): Tra
       brand,
       title,
       description,
-      image_url: imageUrl,
+      image_url: storedImageUrl,
       affiliate_url: affiliateUrl,
       price: price.amount,
       sale_price: salePrice,
@@ -358,5 +420,6 @@ export function transformFeedRow(record: FeedRecord, ctx: TransformContext): Tra
     },
     skipReason: null,
     hasIdentifier,
+    imageUrlDroppedHttp,
   };
 }

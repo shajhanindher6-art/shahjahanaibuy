@@ -9,13 +9,21 @@
  *
  *   - Rate limit: 5 attempts/min per IP (same as reset-password).
  *   - The actual sign-in runs here with the server (cookie)
- *     client, so the session cookies are set server-side AND the
- *     session tokens are returned for the browser client to
- *     `setSession()` with — the AuthProvider flow is unchanged
- *     (same success shapes, same profile fetch, same guest merge).
+ *     client, so the session cookies are set server-side. The
+ *     session tokens are NOT returned (Repair Agent A, A4): the
+ *     browser client re-reads the session via getSession() after
+ *     a proxy success, so tokens never cross the JSON boundary.
  *   - Anti-enumeration: a failed sign-in always answers the same
- *     generic 401 ("Invalid email or password.") — never whether
- *     the account exists.
+ *     generic 401 wording ("Invalid email or password.") — never
+ *     whether the account exists. Repair Agent A (A3): the ONE
+ *     exception is the code, not the wording — an unconfirmed
+ *     email answers with the distinct error code
+ *     EMAIL_NOT_CONFIRMED and the SAME generic wording, so the
+ *     sign-in page can offer its resend link. That code is only
+ *     reachable when the password was correct (Supabase returns
+ *     email_not_confirmed only after the password checks out),
+ *     so it reveals nothing a correct password does not already
+ *     imply; a wrong password still gets plain UNAUTHORIZED.
  *   - Captcha: enforced ONLY when Turnstile is configured (see
  *     `lib/auth/captcha.ts`); while unconfigured the check is
  *     skipped and the rate limit is the active backstop.
@@ -30,7 +38,7 @@
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { apiSuccess, badRequest, serviceUnavailable, unauthorized } from '@/lib/api/responses';
+import { apiSuccess, apiError, badRequest, serviceUnavailable, unauthorized } from '@/lib/api/responses';
 import { logApiRequest, rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { logApiError } from '@/lib/api/error-logging';
 import { validateBody } from '@/lib/api/validation';
@@ -86,14 +94,23 @@ export async function POST(request: NextRequest) {
       route: 'auth.sign-in',
       status: 401,
     });
+    // Repair Agent A (A3): unconfirmed email — same generic
+    // wording as every other failure, distinct code only, so the
+    // client can offer the resend-verification link. Only
+    // reachable with a correct password (see header).
+    const isUnconfirmed =
+      error?.code === 'email_not_confirmed' ||
+      /email not confirmed/i.test(error?.message ?? '');
+    if (isUnconfirmed) {
+      return apiError('EMAIL_NOT_CONFIRMED', 'Invalid email or password.', 401);
+    }
     return unauthorized('Invalid email or password.');
   }
 
+  // Repair Agent A (A4): no session tokens in the response — the
+  // server-set cookies carry the session; the browser client
+  // re-reads it with getSession(). Shape otherwise unchanged.
   return apiSuccess({
     user: { id: data.user?.id ?? null, email: data.user?.email ?? email },
-    session: {
-      access_token: data.session.access_token,
-      refresh_token: data.session.refresh_token,
-    },
   });
 }

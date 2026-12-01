@@ -90,8 +90,10 @@
  * for a still-`running` row younger than 30 minutes. When one
  * exists the run is SKIPPED with 200 + `skipped: true` instead of
  * duplicating the chain (cron + /alerts/check + the Edge Function
- * worker are three triggers for the same chain). The guard fails
- * open while migration 040 is unapplied.
+ * worker are three triggers for the same chain). The guard FAILS
+ * CLOSED (B14): when the table is missing (migration 040
+ * unapplied) the run is SKIPPED, never run unguarded — price
+ * refresh stops until the owner applies migration 040.
  *
  * Section 15, P1-5 — RUN RECORD: one row per run is written to
  * price_refresh_runs (started/finished, overall status, per-step
@@ -111,6 +113,17 @@
  * same endpoint). Pick ONE trigger, never two — a second trigger
  * only re-runs the same chain per cadence.
  *
+ * Cycle 4 (M-88) — CHUNKED RUNS: the full chain is split into
+ * waves (A live-fetch, B recorded-price, C post-refresh, D
+ * drains, E guest email — see services/refresh-run.ts
+ * REFRESH_WAVES). `?waves=a,c` runs only the named waves in one
+ * invocation, so no single call has to fit under the 60s Vercel
+ * Hobby cap; each wave records a resumable cursor
+ * (completedWaves + nextWave) on the run row (migration 076)
+ * and in the response (`waves`). No param = the whole chain.
+ * The default 6-hourly job needs no change; chunk only if a run
+ * starts hitting the cap (see docs/DEPLOYMENT.md "Cron jobs").
+ *
  * Protected by CRON_SECRET: the secret must be set in the hosting
  * dashboard, and the caller must send `Authorization: Bearer
  * <CRON_SECRET>`. When CRON_SECRET is unset the endpoint refuses to
@@ -126,7 +139,7 @@
  */
 
 import type { NextRequest } from 'next/server';
-import { apiSuccess, unauthorized, internalError } from '@/lib/api/responses';
+import { apiSuccess, badRequest, unauthorized, internalError } from '@/lib/api/responses';
 import { logApiRequest, rateLimitResponse, getClientIp, requireAdmin } from '@/lib/api/middleware';
 import { isCronAuthorized } from '@/lib/api/cron-auth';
 import { logApiError } from '@/lib/api/error-logging';
@@ -146,6 +159,10 @@ import {
   refreshPricesViaPipeline,
   type PipelineRefreshResult,
 } from '@/services/pipeline-refresh';
+import {
+  linkBestBuySources,
+  type BestBuySourceLinkResult,
+} from '@/services/bestbuy-source-link';
 import {
   checkPriceAlerts,
   type AlertCheckResult,
@@ -180,10 +197,16 @@ import {
   summarizeStep,
   tryStartRefreshRun,
   finishRefreshRun,
+  parseRefreshWaveSelection,
+  skippedRefreshStep,
+  updateRefreshRunCursor,
+  REFRESH_WAVE_ORDER,
   type RefreshStepOutcome,
   type RefreshStepSummary,
+  type RefreshWaveId,
 } from '@/services/refresh-run';
 import { env } from '@/lib/config/env';
+import { hydrateProviderBreakers } from '@/services/monitoring';
 import { logger } from '@/lib/config/logger';
 import {
   shouldRecordAvailabilitySnapshot,
@@ -635,14 +658,54 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Cycle 4 (M-88) — wave-scoped (chunked) runs: `?waves=a,c`
+  // runs only the named waves in this invocation, so no single
+  // call has to fit the whole 14-step chain under the 60s
+  // Vercel Hobby cap. Parsed BEFORE the guard starts a run, so
+  // an invalid value answers 400 without leaving a stale
+  // 'running' row behind. No param = the whole chain, as before.
+  const waveSelection = parseRefreshWaveSelection(request.nextUrl.searchParams);
+  if ('error' in waveSelection) {
+    return badRequest(waveSelection.error);
+  }
+  const selectedWaves = new Set<RefreshWaveId>(waveSelection.waves);
+  const waveSkipReason = (wave: RefreshWaveId): string =>
+    `Wave ${wave} not selected in this chunked call (?waves=${waveSelection.waves.join(',')})`;
+  // Cursor bookkeeping for this call: after each selected wave,
+  // the run row records the completed waves + the next wave, so
+  // the scheduler can resume the chain with a follow-up call
+  // (see docs/DEPLOYMENT.md "Cron jobs"). Best-effort — a
+  // missing 040/076 table is a silent no-op inside
+  // updateRefreshRunCursor.
+  const completedWaves: RefreshWaveId[] = [];
+  const recordCursor = async (runId: string | null): Promise<void> => {
+    const nextWave =
+      REFRESH_WAVE_ORDER.find(
+        (w) => selectedWaves.has(w) && !completedWaves.includes(w)
+      ) ?? null;
+    await updateRefreshRunCursor(supabase, runId, {
+      completedWaves: [...completedWaves],
+      nextWave,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  // Cycle 4 (M-90) — hydrate the in-memory circuit breaker from
+  // the durable provider_health rows before any provider is
+  // called, so a fresh instance agrees with the DB on which
+  // providers are circuit-open. Best-effort: a missing table
+  // returns 0 and the chain proceeds on the in-memory state.
+  await hydrateProviderBreakers(supabase);
+
   // Section 15, P1-7 — one run at a time, across all triggers.
   // When another run is in progress this call skips (200 +
   // skipped: true) instead of duplicating the chain. Section 18,
-  // item 35 — the guard fails open ONLY while migration 040 is
-  // unapplied (missing table); a guard READ/insert error fails
-  // safe instead: the run is NOT started (skipped: true, reason
-  // 'guard-error'), the cron call is NOT 500'd — the always-200
-  // contract holds — and nothing runs unguarded.
+  // item 35 — a guard READ/insert error fails safe: the run is
+  // NOT started (skipped: true, reason 'guard-error'), the cron
+  // call is NOT 500'd — the always-200 contract holds — and
+  // nothing runs unguarded. B14: a MISSING guard table (migration
+  // 040 unapplied) also fails closed now — the run is skipped
+  // with reason 'guard-error' until the owner applies 040.
   const guard = await tryStartRefreshRun(supabase, 'prices-refresh');
   if (!guard.started) {
     // Final 100%, F-P2-55 — a guard READ error is a real failure
@@ -657,6 +720,7 @@ export async function POST(request: NextRequest) {
     const stepNames = [
       'ebay',
       'pipeline',
+      'bestbuySources',
       'refresh',
       'alerts',
       'hunts',
@@ -697,6 +761,7 @@ export async function POST(request: NextRequest) {
     skippedNoPrice: 0,
     failed: 0,
     currencyAssumedUsd: 0,
+    aiInvalidationFailures: 0,
     nonUsdCurrencies: [],
     loadFailed: false,
     staleFlipped: 0,
@@ -718,6 +783,7 @@ export async function POST(request: NextRequest) {
     skippedUnknownCurrencyCurrencies: [],
     failed: 0,
     budgetExhausted: false,
+    verificationFailures: 0,
     budgetRefunded: 0,
     // Final 100% — F-P2-19: the eBay/history design decision
     // travels on the zero/fallback result too, so the refresh
@@ -735,6 +801,24 @@ export async function POST(request: NextRequest) {
     refreshed: 0,
     failed: 0,
     errors: [],
+    verificationFailures: 0,
+    verificationErrors: [],
+  };
+  // Phase 4 (G1) — Best Buy source-link step fallback: the link
+  // step writes product_sources rows, never prices. 'not-configured'
+  // (no BESTBUY_API_KEY), 'retailer-missing' and 'budget-exhausted'
+  // are honest skips/degradations, never failures — no isFailed
+  // predicate, same pattern as the pipeline step above.
+  const zeroBestBuySources: BestBuySourceLinkResult = {
+    status: 'ok',
+    checked: 0,
+    linked: 0,
+    alreadyLinked: 0,
+    skippedNoMatch: 0,
+    skippedReview: 0,
+    failed: 0,
+    budgetExhausted: false,
+    products: [],
   };
   const zeroAlerts: AlertCheckResult = {
     checked: 0,
@@ -844,11 +928,16 @@ export async function POST(request: NextRequest) {
   //   its re-run. One retry, after a 2s backoff, failed steps
   //   only, in wave order — see `retryFailedRefreshSteps`
   //   (services/refresh-run.ts) and the rerun switch below.
-  let ebay = await runRefreshStep(
-    'refreshEbayPrices',
-    () => refreshEbayPrices(supabase),
-    zeroEbay
-  );
+  // Cycle 4 (M-88) — wave A runs only when selected; otherwise
+  // the steps report 'skipped' with the reason, and the chain
+  // continues with the zero fallbacks (no invented counts).
+  let ebay = selectedWaves.has('a')
+    ? await runRefreshStep(
+        'refreshEbayPrices',
+        () => refreshEbayPrices(supabase),
+        zeroEbay
+      )
+    : skippedRefreshStep(zeroEbay, waveSkipReason('a'));
   // Section 17, Stage D — pipeline re-fetch leg, after the ebay
   // step and before the recorded-price refresh. Re-fetches due
   // products through the provider registry's `price.refresh`
@@ -857,34 +946,67 @@ export async function POST(request: NextRequest) {
   // never fails the run when no provider is available. Pipeline
   // ingestion is deliberately NOT wired here (wrong tool for a
   // price re-fetch — see services/pipeline-refresh.ts).
-  let pipeline = await runRefreshStep(
-    'refreshPricesViaPipeline',
-    () => refreshPricesViaPipeline(supabase),
-    zeroPipeline
-  );
+  let pipeline = selectedWaves.has('a')
+    ? await runRefreshStep(
+        'refreshPricesViaPipeline',
+        () => refreshPricesViaPipeline(supabase),
+        zeroPipeline
+      )
+    : skippedRefreshStep(zeroPipeline, waveSkipReason('a'));
+  // Phase 4 (G1) — Best Buy source-link leg, AFTER the pipeline
+  // step and BEFORE buildRefreshSharedReads. A link created in
+  // this run must NOT be fetched in the same run: linking this
+  // run and fetching next run keeps `livePricesFetched` honest
+  // (the step contributes no live prices — see the overall-status
+  // computation below). Without this step the pipeline re-fetch
+  // leg can never see a Best Buy source: the seed creates zero
+  // product_sources rows, and no other refresh path writes one.
+  let bestbuySources = selectedWaves.has('a')
+    ? await runRefreshStep(
+        'linkBestBuySources',
+        () => linkBestBuySources(supabase),
+        zeroBestBuySources
+      )
+    : skippedRefreshStep(zeroBestBuySources, waveSkipReason('a'));
+  if (selectedWaves.has('a')) {
+    completedWaves.push('a');
+    await recordCursor(guard.runId);
+  }
   // Section 18, item 31 — ONE merchant_products + ONE price_history
   // read for the three steps below (refresh / stock / guestAlerts),
   // built after the live-fetch legs above so the shared rows see
   // the prices they just wrote. null → each step reads itself,
   // exactly as before (see buildRefreshSharedReads).
   const sharedReads = await buildRefreshSharedReads(supabase);
-  let [refresh, stock] = await Promise.all([
-    runRefreshStep(
-      'refreshTrackedPrices',
-      () => refreshTrackedPrices(supabase, sharedReads),
-      zeroRefresh,
-      (r) => (r.loadFailed ? (r.loadError ?? 'price load failed') : null)
-    ),
-    // S3#3 + S3#7: fail-safe — these steps report their own counts
-    // and can never fail the refresh above.
-    runRefreshStep(
-      'recordAvailabilitySnapshots',
-      () => recordAvailabilitySnapshots(supabase, sharedReads),
-      zeroStock,
-      (r) => (r.loadFailed ? (r.loadError ?? 'availability load failed') : null)
-    ),
-  ]);
-  let [alertExpiry, alerts, hunts, digest, savedSearches, outcomes] = await Promise.all([
+  // Cycle 4 (M-88) — wave B, same skip shape as wave A.
+  let [refresh, stock] = selectedWaves.has('b')
+    ? await Promise.all([
+        runRefreshStep(
+          'refreshTrackedPrices',
+          () => refreshTrackedPrices(supabase, sharedReads),
+          zeroRefresh,
+          (r) => (r.loadFailed ? (r.loadError ?? 'price load failed') : null)
+        ),
+        // S3#3 + S3#7: fail-safe — these steps report their own counts
+        // and can never fail the refresh above.
+        runRefreshStep(
+          'recordAvailabilitySnapshots',
+          () => recordAvailabilitySnapshots(supabase, sharedReads),
+          zeroStock,
+          (r) => (r.loadFailed ? (r.loadError ?? 'availability load failed') : null)
+        ),
+      ])
+    : [
+        skippedRefreshStep(zeroRefresh, waveSkipReason('b')),
+        skippedRefreshStep(zeroStock, waveSkipReason('b')),
+      ];
+  if (selectedWaves.has('b')) {
+    completedWaves.push('b');
+    await recordCursor(guard.runId);
+  }
+  // Cycle 4 (M-88) — wave C, same skip shape as waves A/B.
+  let [alertExpiry, alerts, hunts, digest, savedSearches, outcomes] = selectedWaves.has('c')
+    ? await Promise.all([
     // Sections 21–25, Stage F (F6) — deactivate expired alerts
     // FIRST in wave C, before checkPriceAlerts fires new ones.
     // Runs concurrently with the other wave-C steps; the checker's
@@ -943,8 +1065,22 @@ export async function POST(request: NextRequest) {
       zeroOutcomes,
       (r) => (r.ok || r.reason === 'table-missing' ? null : (r.reason ?? 'prediction outcome resolution failed'))
     ),
-  ]);
-  let [notifications, guestAlerts] = await Promise.all([
+  ])
+    : [
+        skippedRefreshStep(zeroAlertExpiry, waveSkipReason('c')),
+        skippedRefreshStep(zeroAlerts, waveSkipReason('c')),
+        skippedRefreshStep(zeroHunts, waveSkipReason('c')),
+        skippedRefreshStep(zeroDigest, waveSkipReason('c')),
+        skippedRefreshStep(zeroSavedSearches, waveSkipReason('c')),
+        skippedRefreshStep(zeroOutcomes, waveSkipReason('c')),
+      ];
+  if (selectedWaves.has('c')) {
+    completedWaves.push('c');
+    await recordCursor(guard.runId);
+  }
+  // Cycle 4 (M-88) — wave D, same skip shape.
+  let [notifications, guestAlerts] = selectedWaves.has('d')
+    ? await Promise.all([
     runRefreshStep(
       'processNotificationQueue',
       () => processNotificationQueue(supabase),
@@ -955,12 +1091,27 @@ export async function POST(request: NextRequest) {
       () => checkGuestEmailAlerts(supabase, new Set(stock.result.backInStock), sharedReads),
       zeroGuestAlerts
     ),
-  ]);
-  let guestEmail = await runRefreshStep(
-    'drainGuestNotificationQueue',
-    () => drainGuestNotificationQueue(supabase),
-    zeroGuestEmail
-  );
+  ])
+    : [
+        skippedRefreshStep(zeroNotifications, waveSkipReason('d')),
+        skippedRefreshStep(zeroGuestAlerts, waveSkipReason('d')),
+      ];
+  if (selectedWaves.has('d')) {
+    completedWaves.push('d');
+    await recordCursor(guard.runId);
+  }
+  // Cycle 4 (M-88) — wave E, same skip shape.
+  let guestEmail = selectedWaves.has('e')
+    ? await runRefreshStep(
+        'drainGuestNotificationQueue',
+        () => drainGuestNotificationQueue(supabase),
+        zeroGuestEmail
+      )
+    : skippedRefreshStep(zeroGuestEmail, waveSkipReason('e'));
+  if (selectedWaves.has('e')) {
+    completedWaves.push('e');
+    await recordCursor(guard.runId);
+  }
 
   // Sections 21–25, Stage D (item 5) — CHAIN-LEVEL RETRY.
   // Per-step isolation already keeps a failed step from killing
@@ -984,6 +1135,7 @@ export async function POST(request: NextRequest) {
   const outcomeByStepName = (): Record<string, { status: string }> => ({
     ebay,
     pipeline,
+    bestbuySources,
     refresh,
     stock,
     alertExpiry,
@@ -999,6 +1151,7 @@ export async function POST(request: NextRequest) {
   const stepOrder = [
     'ebay',
     'pipeline',
+    'bestbuySources',
     'refresh',
     'stock',
     'alertExpiry',
@@ -1044,6 +1197,9 @@ export async function POST(request: NextRequest) {
         case 'pipeline':
           pipeline = await runRefreshStep('refreshPricesViaPipeline', () => refreshPricesViaPipeline(supabase), zeroPipeline);
           return pipeline;
+        case 'bestbuySources':
+          bestbuySources = await runRefreshStep('linkBestBuySources', () => linkBestBuySources(supabase), zeroBestBuySources);
+          return bestbuySources;
         case 'refresh':
           refresh = await runRefreshStep(
             'refreshTrackedPrices',
@@ -1144,11 +1300,25 @@ export async function POST(request: NextRequest) {
         ebay.result.skippedMismatch +
         ebay.result.skippedNoListing +
         ebay.result.skippedUnknownCurrency,
+      verificationFailures: ebay.result.verificationFailures,
     }),
     pipeline: summarizeStep(pipeline, {
       processed: pipeline.result.checked,
       succeeded: pipeline.result.refreshed,
       failed: pipeline.result.failed,
+      verificationFailures: pipeline.result.verificationFailures,
+    }),
+    // Phase 4 (G1) — the link step writes sources, not prices:
+    // its counts are link outcomes, and it never contributes to
+    // `livePricesFetched` (see the overall-status computation).
+    bestbuySources: summarizeStep(bestbuySources, {
+      processed: bestbuySources.result.checked,
+      succeeded: bestbuySources.result.linked,
+      failed: bestbuySources.result.failed,
+      skipped:
+        bestbuySources.result.skippedNoMatch +
+        bestbuySources.result.skippedReview +
+        bestbuySources.result.alreadyLinked,
     }),
     refresh: summarizeStep(refresh, {
       processed: refresh.result.tracked,
@@ -1264,8 +1434,20 @@ export async function POST(request: NextRequest) {
     // without reading the run table.
     status: overallStatus,
     livePricesFetched,
+    // Cycle 4 (M-88) — which waves this call ran, so a chunked
+    // scheduler can see what is done and what remains (the same
+    // cursor is also stored on the run row when 040/076 apply).
+    waves: {
+      selected: [...selectedWaves],
+      completed: completedWaves,
+      nextWave:
+        REFRESH_WAVE_ORDER.find(
+          (w) => selectedWaves.has(w) && !completedWaves.includes(w)
+        ) ?? null,
+    },
     ebay: ebay.result,
     pipeline: pipeline.result,
+    bestbuySources: bestbuySources.result,
     refresh: refresh.result,
     alertExpiry: alertExpiry.result,
     alerts: alerts.result,

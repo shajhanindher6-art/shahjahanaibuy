@@ -34,8 +34,9 @@
  * verdict, verified in this change:
  * - Supabase SSR auth cookies ARE SameSite=Lax (verified in the
  *   installed `@supabase/ssr` package: `utils/constants.js`
- *   defaults `sameSite: "lax"`; no `cookieOptions` override in
- *   `lib/supabase/server.ts`). Lax already stops a cross-site
+ *   defaults `sameSite: "lax"`; `lib/supabase/server.ts` now
+ *   overrides only `cookieOptions.secure` in production (B3) —
+ *   sameSite is still the lax default). Lax already stops a cross-site
  *   POST from carrying the session cookie, so CSRF is mitigated
  *   even before this check — but Lax alone is not the whole
  *   story (same-site subdomains, and any future GET mutation

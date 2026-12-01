@@ -33,6 +33,7 @@ import { PageJsonLd } from '@/components/seo/page-json-ld';
 import { SiteFooter } from '@/components/layout/site-footer';
 import { Price } from '@/components/region/price';
 import { validateScanImage } from '@/services/visual-search-client';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { useRegion } from '@/components/region/region-provider';
 import { tFor } from '@/lib/i18n';
 
@@ -291,17 +292,26 @@ export default function ScanPage() {
                 )}
                 {result.visual.map((m, i) => (
                   <div key={i} className="flex items-center gap-3 rounded-lg border p-3">
-                    {/* alt="" is deliberate, not missing: the match
+                    {/* Phase 5 (WS2) — canonical render gate: the
+                        thumbnail is a SerpAPI visual-match URL on
+                        an arbitrary remote host, so it renders only
+                        when isRenderableImageUrl passes (https-only,
+                        no IP literal). The local photo preview above
+                        is NOT gated here — it is the visitor's own
+                        file as a blob:/data: URL, which the https
+                        validator correctly rejects; gating it would
+                        break the legitimate local preview.
+                        alt="" is deliberate, not missing: the match
                         title is rendered as the adjacent text, so a
                         spoken alt would repeat it for screen
                         readers. The thumbnail is decorative here. */}
-                    {m.thumbnail && <Image src={m.thumbnail} alt="" width={48} height={48} unoptimized className="h-12 w-12 rounded object-cover" />}
+                    {m.thumbnail && isRenderableImageUrl(m.thumbnail) && <Image src={m.thumbnail} alt="" width={48} height={48} unoptimized className="h-12 w-12 rounded object-cover" />}
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium">{m.title}</p>
                       {m.source && <p className="text-xs text-muted-foreground">{m.source}</p>}
                     </div>
                     {m.link && (
-                      <a className="text-sm text-blue-600 underline" href={m.link} target="_blank" rel="noopener noreferrer">
+                      <a className="text-sm text-blue-600 underline" href={m.link} target="_blank" rel="nofollow sponsored noopener noreferrer">
                         View
                       </a>
                     )}

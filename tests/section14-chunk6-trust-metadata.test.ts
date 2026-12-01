@@ -245,7 +245,7 @@ describe('llms.txt refresh', () => {
 
   it('keeps the languages qualifier honest', () => {
     const text = readSource('public/llms.txt');
-    expect(text).toContain('only 167 chrome strings are translated');
+    expect(text).toContain('only 168 chrome strings are translated');
     expect(text).toContain('12 of the 20 languages are machine-translated');
   });
 });
@@ -283,16 +283,19 @@ describe('already-present at base — verified, not re-built', () => {
     expect(text).toContain('/sitemap.xml');
   });
 
-  it('hreflang already exists in the root layout (no localized routes — alternates point at the same URL)', () => {
+  it('hreflang is x-default only in the root layout (L-12 Option B — no per-language same-URL alternates)', () => {
     const text = readSource('app/layout.tsx');
     expect(text).toContain('languageAlternates');
     expect(text).toContain("'x-default': appConfig.url");
+    expect(text).toContain('L-12 Option B');
+    expect(text).not.toContain('for (const lang of SUPPORTED_LANGUAGES)');
+    expect(text).not.toMatch(/languageAlternates\[lang\]/);
   });
 
   it('the generic ItemList builder already exists and is already wired on listing pages', () => {
     const lib = readSource('lib/json-ld.ts');
     expect(lib).toContain('export function buildItemListJsonLd');
     expect(readSource('app/blog/page.tsx')).toContain('buildItemListJsonLd(');
-    expect(readSource('app/deals/page.tsx')).toContain('buildItemListJsonLd(');
+    expect(readSource('components/deals/deals-page-client.tsx')).toContain('buildItemListJsonLd(');
   });
 });

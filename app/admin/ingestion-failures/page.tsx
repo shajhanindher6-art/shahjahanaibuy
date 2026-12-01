@@ -35,7 +35,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Ingestion failures — Admin — SmartBuy AI',
+  title: 'Ingestion failures — Admin',
   description: 'Recorded ingestion and refresh failures: error log, failed products, failed runs. Admin only.',
   robots: {
     index: false,
@@ -57,7 +57,7 @@ function formatDateTime(iso: string | null): string {
 export default async function AdminIngestionFailuresPage() {
   // Final 100%, F-P1-62 — per-page server-side admin re-check
   // (the layout guard alone is not the only check anymore).
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const service = createSupabaseServiceClient();
 
   if (!service) {
@@ -72,10 +72,10 @@ export default async function AdminIngestionFailuresPage() {
     );
   }
 
-  const errors = await listRecentErrors(service, 50);
-  const refreshFailures = await listRefreshFailures(service, 20);
-  const rejections = await listIngestionRejections(service, 50);
-  const { runs, tableMissing: runsTableMissing, error: runsError } = await listRefreshRuns(service, 10);
+  const errors = await listRecentErrors(service, 50, { adminUserId: adminId });
+  const refreshFailures = await listRefreshFailures(service, 20, { adminUserId: adminId });
+  const rejections = await listIngestionRejections(service, 50, { adminUserId: adminId });
+  const { runs, tableMissing: runsTableMissing, error: runsError } = await listRefreshRuns(service, 10, { adminUserId: adminId });
   const deadLettered = getDeadLetterQueue();
   const queueMetrics = getQueueMetrics();
 

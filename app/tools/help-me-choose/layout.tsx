@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Help me choose — SmartBuy AI',
+  title: 'Help me choose',
   description: 'Answer four quick questions and get ranked picks from real priced products — with one line each saying why it fits. No account, no waiting.',
   alternates: {
     canonical: `${appConfig.url}/tools/help-me-choose`,

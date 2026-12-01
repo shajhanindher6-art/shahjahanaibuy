@@ -16,7 +16,7 @@ import { requireAdminPage } from '@/lib/admin-page-guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI control center — Admin — SmartBuy AI',
+  title: 'AI control center — Admin',
   description:
     'Read-only AI control center: provider status, AI usage, prediction accuracy and the AI error breakdown. Admin only.',
   robots: {

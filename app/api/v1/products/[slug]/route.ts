@@ -103,9 +103,25 @@ export async function GET(
     // guessed value. `merchantSourceMissing` (migration 045
     // unapplied) rides along so the page can say the score may
     // understate instead of showing a bare number (H-P2-4).
+    // Phase 2 — spec completeness is computed FIRST so the
+    // data-quality scorer can use template coverage (the fraction
+    // of the category template's keys stored) instead of the raw
+    // spec count bands. Coverage is passed only when a template
+    // exists for the category; template-less categories keep the
+    // count bands, so a product with specs never scores 0 for
+    // having no template.
+    const specCompleteness = assessSpecCompleteness(
+      product.category,
+      attributes.map((a) => a.key)
+    );
     const qualityContext = qualityContexts.contexts.get(product.id) ?? {};
     const dataQuality = {
-      ...computeProductQualityScore(product, qualityContext),
+      ...computeProductQualityScore(product, {
+        ...qualityContext,
+        ...(specCompleteness.hasTemplate
+          ? { specCoverage: specCompleteness.coverage }
+          : {}),
+      }),
       merchantSourceMissing: qualityContexts.merchantSourceMissing,
     };
 
@@ -116,10 +132,6 @@ export async function GET(
     // a family name rather than one buyable model. Both are
     // computed from recorded rows only — a missing model number
     // is flagged, never guessed.
-    const specCompleteness = assessSpecCompleteness(
-      product.category,
-      attributes.map((a) => a.key)
-    );
     const identityPrecision = assessIdentityPrecision({
       name: product.name,
       modelNumber: product.modelNumber ?? null,

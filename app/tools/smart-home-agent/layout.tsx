@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI Smart Home Reorder Agent — SmartBuy AI',
+  title: 'AI Smart Home Reorder Agent',
   description: 'When an IoT device reports it is running low, the matching rule prepares a reorder — as a pending confirmation. The agent never places an order by itself.',
   alternates: {
     canonical: `${appConfig.url}/tools/smart-home-agent`,

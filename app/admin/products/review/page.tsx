@@ -38,7 +38,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Catalog review — Admin — SmartBuy AI',
+  title: 'Catalog review — Admin',
   description: 'Review duplicate candidates, missing specs, image status, and price history. Admin only.',
   robots: {
     index: false,
@@ -73,7 +73,7 @@ export default async function AdminReviewPage({
 }) {
   // Final 100%, F-P1-62 — per-page server-side admin re-check
   // (the layout guard alone is not the only check anymore).
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const view: ReviewView =
     searchParams.view === 'specs' ||
     searchParams.view === 'images' ||
@@ -96,16 +96,16 @@ export default async function AdminReviewPage({
   }
 
   const duplicates =
-    view === 'duplicates' ? await listDuplicateCandidates(service, 50) : null;
+    view === 'duplicates' ? await listDuplicateCandidates(service, 50, { adminUserId: adminId }) : null;
   const missingSpecs =
-    view === 'specs' ? await listProductsMissingSpecs(service, 50) : null;
+    view === 'specs' ? await listProductsMissingSpecs(service, 50, { adminUserId: adminId }) : null;
   // FINAL 100%, F-P1-09 / F-P2-32 — per-product spec completeness
   // (which required keys are missing) and the list of categories
   // with no spec template at all.
   const specCompleteness =
-    view === 'specs' ? await listSpecCompleteness(service, 50) : null;
+    view === 'specs' ? await listSpecCompleteness(service, 50, { adminUserId: adminId }) : null;
   const missingTemplates =
-    view === 'specs' ? await listCategoriesMissingSpecTemplates(service) : null;
+    view === 'specs' ? await listCategoriesMissingSpecTemplates(service, { adminUserId: adminId }) : null;
   // FINAL 100%, F-P2-29 — reachability HEAD checks run only when
   // the admin explicitly asks (?check=live); the default review
   // never blocks on a slow merchant CDN.
@@ -113,13 +113,13 @@ export default async function AdminReviewPage({
     view === 'images'
       ? await listProductImageStatus(service, 50, {
           checkReachability: searchParams.check === 'live',
-        })
+        }, { adminUserId: adminId })
       : null;
   const historySummary =
-    view === 'history' ? await listProductsPriceHistorySummary(service, 50) : null;
+    view === 'history' ? await listProductsPriceHistorySummary(service, 50, { adminUserId: adminId }) : null;
   const historyDetail =
     view === 'history' && searchParams.product
-      ? await getAdminProductPriceHistory(service, searchParams.product, 20)
+      ? await getAdminProductPriceHistory(service, searchParams.product, 20, { adminUserId: adminId })
       : null;
 
   return (

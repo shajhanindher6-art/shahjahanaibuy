@@ -86,7 +86,15 @@ function fakeClient(
   handler: (table: string) => FakeResult
 ): AnySupabaseClient {
   return {
-    from: (table: string) => fakeChain(handler(table)),
+    // Task 12 (F6): getAdminDataQualitySummary re-verifies the
+    // caller via the profiles → roles join before touching any
+    // table — answer that check as an admin so the assert passes.
+    from: (table: string) =>
+      fakeChain(
+        table === 'profiles'
+          ? ok({ role_id: 'role-admin', roles: { name: 'admin', permissions: ['*'] } })
+          : handler(table)
+      ),
   } as unknown as AnySupabaseClient;
 }
 
@@ -207,12 +215,16 @@ describe('F-P1-03 — GTIN-match confidence can never be 1.0', () => {
   it('findDuplicate caps a GTIN match at 0.9', async () => {
     const client = fakeClient((table) => {
       if (table === 'products') {
-        return ok({ id: 'prod-gtin' });
+        // Phase 4 (M2): the GTIN leg awaits the chain (`.limit(2)`),
+        // and an awaited select returns ROWS — so the fake answers
+        // with an array. The old single-object shape only worked
+        // because the leg called `.maybeSingle()`.
+        return ok([{ id: 'prod-gtin' }]);
       }
       return ok(null);
     });
-    // The fake chain's maybeSingle resolves the same result for
-    // every query; the GTIN leg runs first and returns.
+    // The fake chain resolves the same result for every query; the
+    // GTIN leg runs first and returns.
     const out = await findDuplicate(client, {
       gtin: '4006381333931',
       slug: 'other-slug',
@@ -319,7 +331,7 @@ describe('F-P2-15 — suspicious price flags are listed for review', () => {
       if (table === 'product_images') return ok([]);
       return ok([]);
     });
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.suspiciousPriceFlagCount).toBe(1);
     expect(summary.suspiciousPriceFlags).toHaveLength(1);
     expect(summary.suspiciousPriceFlags[0]).toMatchObject({
@@ -350,7 +362,7 @@ describe('F-P2-15 — suspicious price flags are listed for review', () => {
       }
       return ok([]);
     });
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.suspiciousPriceFlagCount).toBe(0);
     expect(summary.suspiciousPriceFlags).toEqual([]);
   });
@@ -371,6 +383,10 @@ describe('F-P2-16 — unknown price age is never fresh', () => {
     imageUrl: null,
     gtin: null,
     lowestPrice: 999,
+    // H-06 Task 2 — recorded currency: the fresh Offer below
+    // renders only because this price's currency is recorded.
+    priceCurrency: 'USD',
+    priceCurrencyAssumed: false,
     dataFreshness: null as string | null,
     priceValidUntil: null,
     inStock: true,
@@ -395,6 +411,9 @@ describe('F-P2-16 — unknown price age is never fresh', () => {
     );
     expect(fresh['@graph'][0].offers).toBeDefined();
     expect(fresh['@graph'][0].offers.price).toBe(999);
+    // H-06 Task 2 — the Offer carries the RECORDED currency code,
+    // never a guessed fallback.
+    expect(fresh['@graph'][0].offers.priceCurrency).toBe('USD');
   });
 
   it('catalog-freshness rows flag unknown age explicitly', () => {
@@ -422,7 +441,7 @@ describe('F-P2-16 — unknown price age is never fresh', () => {
 
 describe('F-P2-17 — deals card carries a per-card "vs list price" qualifier (pin)', () => {
   it('the card renders the discount with its basis, not a bare %', () => {
-    const src = readFileSync(join(process.cwd(), 'app/deals/page.tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'components/deals/deals-page-client.tsx'), 'utf8');
     expect(src).toContain('${discount}% OFF vs list price');
   });
 });
@@ -531,7 +550,18 @@ vi.mock('@/lib/supabase/server', () => ({
         chain[method] = () => chain;
       }
       chain.maybeSingle = async () => result;
-      chain.then = (resolve: (value: unknown) => void) => resolve(result);
+      // Phase 4 (M2): findDuplicate's GTIN leg no longer calls
+      // `.maybeSingle()` — it awaits the chain, and an awaited select
+      // returns ROWS (an array), never a single object. The old fake
+      // resolved the bare product object here, so `(data ?? []).find`
+      // threw "find is not a function". maybeSingle above still returns
+      // the single object (its own contract, used by
+      // loadExistingModelNumber).
+      chain.then = (resolve: (value: unknown) => void) =>
+        resolve({
+          data: table === 'products' ? (extDb.product ? [extDb.product] : []) : extDb.offers,
+          error: null,
+        });
       return chain;
     },
   }),
@@ -645,10 +675,11 @@ function rankedDealsStub(tables: Record<string, StubRow[]>) {
   const inserts: StubRow[] = [];
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
-    // NOTE (W2-RESUME #2): the `any` below is deliberate (a dynamic
-    // query-builder stub) and the repo's flat ESLint config does not
-    // define @typescript-eslint/no-explicit-any, so no disable
-    // directive may name that rule — a stale one errored the lint.
+    // NOTE (W2-RESUME #2, updated Phase 5.5 Task B): the `any` below
+    // is deliberate (a dynamic query-builder stub). The rule IS now
+    // defined (@typescript-eslint v6.21.0 installed), so the
+    // directive below is live and meaningful — keep it.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select() {
         return builder;
@@ -663,6 +694,12 @@ function rankedDealsStub(tables: Record<string, StubRow[]>) {
       },
       gte(col: string, val: unknown) {
         rows = rows.filter((r) => String(r[col]) >= String(val));
+        return builder;
+      },
+      gt(col: string, val: unknown) {
+        // Overnight B1 (L1) — the fresh-ranking path filters
+        // `.gt('end_at', now)`; end == now is expired.
+        rows = rows.filter((r) => String(r[col]) > String(val));
         return builder;
       },
       in(col: string, vals: unknown[]) {
@@ -702,6 +739,13 @@ function rankedDealsStub(tables: Record<string, StubRow[]>) {
       insert(row: StubRow) {
         inserts.push({ table, ...row });
         return Promise.resolve({ data: null, error: null });
+      },
+      delete() {
+        // Overnight B1 (M8) — the ranking prune resolves like a
+        // real delete response; the follow-up eq() filters the
+        // per-query copy (harmless here — the phase5 file pins
+        // the actual prune removal).
+        return builder;
       },
       then(
         onFulfilled?: (value: { data: StubRow[]; error: null }) => unknown,

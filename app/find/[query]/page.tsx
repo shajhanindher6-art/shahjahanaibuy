@@ -3,7 +3,7 @@
  *
  * One page per curated search term (500, from lib/search-terms.ts).
  * The page links the query to every store's OWN search results —
- * 84 store entries (80 local + 4 global), deduped to 83 unique URLs
+ * 85 store entries (80 local + 5 global), deduped to 84 unique URLs
  * where a local and a global entry share a domain (eBay US vs the
  * global eBay entry). It never claims a product, price, deal, stock
  * level, rating, or review: the store itself shows its own results
@@ -50,13 +50,32 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const term = getSearchTermBySlug(params.query);
   if (!term) {
-    return { title: 'Search not found — SmartBuy AI' };
+    return { title: 'Search not found' };
   }
+  const title = `${term.query} — search ${ALL_FIND_STORES.length} stores | SmartBuy AI`;
+  const description = `Search for "${term.query}" across ${ALL_FIND_STORES.length} retailers — links to each store's own search results. SmartBuy shows no price or stock here; each store shows its own results.`;
   return {
-    title: `${term.query} — search ${ALL_FIND_STORES.length} stores | SmartBuy AI`,
-    description: `Search for "${term.query}" across ${ALL_FIND_STORES.length} retailers — links to each store's own search results. SmartBuy shows no price or stock here; each store shows its own results.`,
+    title: `${term.query} — search ${ALL_FIND_STORES.length} stores`,
+    description,
+    // H-04 Strategy A (owner decision, 2026-12-01): query pages are
+    // thin template pages (no prices/stock, outbound links only) —
+    // noindex, but follow so the store links still pass discovery.
+    // The /find hub stays indexable. Mirrors M-04's /search?q=.
+    robots: { index: false, follow: true },
     alternates: {
       canonical: `${appConfig.url}/find/${term.slug}`,
+    },
+    openGraph: {
+      title,
+      description,
+      url: `${appConfig.url}/find/${term.slug}`,
+      type: 'website',
+      locale: 'en_US',
+    },
+    twitter: {
+      card: 'summary',
+      title,
+      description,
     },
   };
 }
@@ -151,7 +170,7 @@ export default function FindQueryPage({
                     <a
                       href={url}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="nofollow sponsored noopener noreferrer"
                       className="flex min-h-[44px] items-center justify-between rounded-lg border px-4 py-2 text-sm font-medium transition-colors hover:border-blue-300 hover:text-primary"
                     >
                       <span>

@@ -52,6 +52,9 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/api/middleware', () => ({
   logApiRequest: () => {},
   requireAuth: async () => ({ userId: 'u1' }),
+  // Instant signup: the subscriptions POST is verified-only, so
+  // the stub must answer the new gate too.
+  requireVerifiedEmail: async () => ({ userId: 'u1' }),
   rateLimitResponse: async () => null,
   getClientIp: () => '127.0.0.1',
 }));

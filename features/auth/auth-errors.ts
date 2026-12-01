@@ -35,6 +35,16 @@ export interface MappedAuthError {
   message: string;
 }
 
+/**
+ * The one generic wording used whenever the failure must not reveal
+ * anything about the account: unknown email, already-registered
+ * email, or anything unmapped (Repair Agent A, A11). All three keys
+ * below share this exact string so no wording difference can leak
+ * whether an address is registered.
+ */
+const GENERIC_MESSAGE =
+  'We could not complete that. Check your connection and try again — if it keeps failing, contact support.';
+
 const MESSAGES: Record<AuthErrorCode, string> = {
   'invalid-credentials':
     'Incorrect email or password. Check your details and try again.',
@@ -42,18 +52,29 @@ const MESSAGES: Record<AuthErrorCode, string> = {
     'Your email is not confirmed yet. Check your inbox for the confirmation link, or resend it below.',
   'invalid-email':
     'That email address does not look valid. Check it and try again.',
+  // Repair Agent A (A8): the old copy promised "a mix of letters
+  // and numbers" that nothing ever enforced — only the 8-character
+  // floor is enforced (sign-up page + sign-up proxy zod schema).
+  // Length-only copy now; enforcing a mix server-side is the
+  // alternative, not taken (no behaviour change).
   'weak-password':
-    'That password is too weak. Use at least 8 characters with a mix of letters and numbers.',
-  'user-not-found':
-    'We could not find an account with that email. Check the address, or create a new account.',
+    'That password is too weak. Use at least 8 characters.',
+  // Repair Agent A (A11): the old "We could not find an account
+  // with that email" told an attacker the address is unregistered.
+  // Generic wording now — indistinguishable from any other failure.
+  'user-not-found': GENERIC_MESSAGE,
   'too-many-requests':
     'Too many attempts. Wait a few minutes and try again.',
   'expired-link':
     'This link has expired. Request a new one from the sign-in page.',
-  'already-registered':
-    'An account with this email may already exist. Try signing in, or reset your password if you cannot get in.',
-  generic:
-    'We could not complete that. Check your connection and try again — if it keeps failing, contact support.',
+  // Repair Agent A (A11): the old "An account with this email may
+  // already exist" still signalled registration. Generic wording
+  // now (the sign-up success-with-message path in
+  // lib/auth/error-messages.ts is the anti-enumeration shape for
+  // sign-up; this mapper entry is the fallback for anything that
+  // still reaches mapAuthError).
+  'already-registered': GENERIC_MESSAGE,
+  generic: GENERIC_MESSAGE,
 };
 
 interface SupabaseLikeError {

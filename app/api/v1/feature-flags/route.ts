@@ -1,6 +1,16 @@
 /**
  * API v1 feature flags endpoint.
  * GET /api/v1/feature-flags — returns all feature flags.
+ *
+ * DESIGN NOTE (B12): this endpoint is INTENTIONALLY PUBLIC — the
+ * client needs the flags before login (e.g. whether Google OAuth
+ * or email verification is on) to render the sign-in page, so it
+ * cannot require auth. The values are plain on/off booleans for
+ * UI features only (see lib/config/feature-flags.ts); no secrets,
+ * no per-user data and no admin state are returned. Rate-limited
+ * at 120/min per IP like the other public reads. If a flag ever
+ * gates sensitive behaviour, it must be split out of this
+ * response — do not add sensitive flags here.
  */
 
 import { createSupabaseServerClient } from '@/lib/supabase/server';

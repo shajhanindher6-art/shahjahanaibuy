@@ -8,7 +8,7 @@
  *   generated gibberish, no nonsense brand+model combinations, no
  *   keyword-stuffed variants of the same query.
  * - These terms power SEARCH LINKS only. A /find/[query] page links
- *   the query to each of the 84 stores' OWN search results
+ *   the query to each of the 85 stores' OWN search results
  *   (lib/stores.ts). It never claims a product, price, deal, stock
  *   level, rating, or review exists — the store itself shows its own
  *   results when the shopper clicks through.
@@ -627,8 +627,8 @@ export function getSearchTermCategoryCounts(): Array<{
 }
 
 /**
- * Every store a /find page links to: the 80 local stores plus the 4
- * global fallback stores (lib/stores.ts). The audit counts 84 store
+ * Every store a /find page links to: the 80 local stores plus the 5
+ * global fallback stores (lib/stores.ts). The audit counts 85 store
  * entries; see getFindQueryStoreLinks() for the deduped link list.
  */
 export const ALL_FIND_STORES: LocalStore[] = [...LOCAL_STORES, ...GLOBAL_STORES];
@@ -662,7 +662,7 @@ export function getFindQueryStoreLinks(query: string): FindStoreLink[] {
 
 /**
  * Total outbound link instances across all /find pages, counting
- * every store entry per query (500 queries x 84 stores = 42,000).
+ * every store entry per query (500 queries x 85 stores = 42,500).
  * The deduped per-page count from getFindQueryStoreLinks() is one
  * lower per page where a local and a global entry share a domain.
  */

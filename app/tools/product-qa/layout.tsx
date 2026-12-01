@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI Product Q&A — SmartBuy AI',
+  title: 'AI Product Q&A',
   description: 'Ask a question about a product — the answer comes from its recorded specs and reviews only. No LLM, nothing guessed.',
   alternates: {
     canonical: `${appConfig.url}/tools/product-qa`,

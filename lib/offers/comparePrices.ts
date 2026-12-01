@@ -21,6 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { validateGtin } from '@/lib/gtin';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
 import type {
   ComparedOffer,
@@ -56,6 +57,13 @@ export function roundMoney(value: number): number {
 }
 
 function toComparedOffer(row: MerchantOfferRow): ComparedOffer {
+  // Phase 5 (WS2) — read-path hardening: a stored image_url is
+  // re-checked against the canonical render gate before it can
+  // reach any compare UI. The transform now stores http feed
+  // images as null, but rows written before that fix (or by any
+  // other writer) could still carry an http:/IP-literal URL; the
+  // UI receives null instead — an honest empty image, never a
+  // downgraded or unsafe one. The stored row is untouched.
   return {
     network: row.network,
     advertiser_id: row.advertiser_id,
@@ -65,7 +73,8 @@ function toComparedOffer(row: MerchantOfferRow): ComparedOffer {
     mpn: row.mpn,
     brand: row.brand,
     title: row.title,
-    image_url: row.image_url,
+    image_url:
+      row.image_url && isRenderableImageUrl(row.image_url) ? row.image_url : null,
     affiliate_url: row.affiliate_url,
     effective_price: roundMoney(effectivePriceOf(row)),
     price: row.price,

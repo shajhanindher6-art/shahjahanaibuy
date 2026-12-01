@@ -1,15 +1,14 @@
 /**
- * Section 18, Phase 2 — refresh guard fails open ONLY for a
- * missing table (audit §1 #25, §12 item 35; coordinator decision).
+ * Section 18, Phase 2 — refresh guard fails CLOSED (audit §1 #25,
+ * §12 item 35; coordinator decision; B14 Nov 2026).
  *
- * Before: ANY guard-read or insert error returned
- * `{ started: true, runId: null }` — the refresh ran unguarded, so
- * a transient DB error could silently duplicate the chain. Now:
- * missing-table (PGRST205 / 42P01) still fails open (migration 040
- * not applied); every other guard error fails safe
- * (`{ started: false, reason: 'guard-error' }`) and the routes
+ * Before B14: a missing table (PGRST205 / 42P01) still failed open
+ * (migration 040 not applied) — the refresh ran unguarded. Now
+ * EVERY guard error fails safe, including a missing table:
+ * `{ started: false, reason: 'guard-error' }` and the routes
  * surface the honest not-started state (200 + skipped, never a
- * 500, never an unguarded run).
+ * 500, never an unguarded run). Price refresh stops entirely
+ * until the owner applies migration 040.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -121,19 +120,23 @@ const fakeClient = {
 
 beforeEach(() => {
   resetFakeDb();
-  process.env.CRON_SECRET = 'test-secret';
+  process.env.CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
 });
 
-describe('tryStartRefreshRun fail-open narrowing (item 35)', () => {
-  it('(a) missing table still starts unguarded', async () => {
+describe('tryStartRefreshRun fail-closed (item 35 + B14)', () => {
+  it('(a) a missing table fails CLOSED — the run is skipped, never started unguarded (B14)', async () => {
     // price_refresh_runs never seeded → PGRST205.
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const res = await tryStartRefreshRun(fakeClient, 'prices-refresh');
-      expect(res).toEqual({ started: true, runId: null });
+      expect(res.started).toBe(false);
+      expect(res.reason).toBe('guard-error');
+      expect(res.error).toContain('migration 040');
       expect(fakeDb.insertCalls).toBe(0);
     } finally {
       warnSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 
@@ -153,7 +156,7 @@ describe('tryStartRefreshRun fail-open narrowing (item 35)', () => {
     }
   });
 
-  it('a throwing guard read fails safe (unless it is a missing table)', async () => {
+  it('a throwing guard read fails safe', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       seedTable('price_refresh_runs', [], { throws: true });
@@ -179,16 +182,20 @@ describe('tryStartRefreshRun fail-open narrowing (item 35)', () => {
     }
   });
 
-  it('a missing-table insert error still fails open', async () => {
+  it('a missing-table insert error fails CLOSED too (B14)', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       seedTable('price_refresh_runs', [], {
         insertError: { code: 'PGRST205', message: 'Could not find the table' },
       });
       const res = await tryStartRefreshRun(fakeClient, 'prices-refresh');
-      expect(res).toEqual({ started: true, runId: null });
+      expect(res.started).toBe(false);
+      expect(res.reason).toBe('guard-error');
+      expect(res.error).toContain('migration 040');
     } finally {
       warnSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 
@@ -254,7 +261,7 @@ describe('refresh route surfaces guard-error honestly (item 35)', () => {
       serviceMocks.createServiceClient.mockReturnValue(fakeClient);
       const req = new NextRequest('http://localhost/api/v1/prices/refresh', {
         method: 'POST',
-        headers: { authorization: 'Bearer test-secret', 'x-real-ip': '203.0.113.99' },
+        headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': '203.0.113.99' },
       });
       const res = await refreshPOST(req);
       expect(res.status).toBe(200); // always-200 contract: not a 500

@@ -26,6 +26,7 @@
  * webhook_events insert must surface as a throw, not a silent 200.
  */
 import { describe, it, expect } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { processWebhookEvent } from '@/services/stripe';
@@ -99,8 +100,7 @@ describe('processWebhookEvent records the event or fails loudly', () => {
     // the behaviour under test here.
     const client = fakeWebhookClient({});
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       { id: 'evt_test_1', type: 'customer.subscription.updated', data: {} }
     );
     expect(client.inserts).toHaveLength(1);
@@ -119,8 +119,7 @@ describe('processWebhookEvent records the event or fails loudly', () => {
   it('skips the insert for an already-recorded event (idempotency)', async () => {
     const client = fakeWebhookClient({ existing: { id: 'row-1' } });
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       { id: 'evt_test_2', type: 'customer.subscription.updated', data: {} }
     );
     expect(client.inserts).toHaveLength(0);
@@ -132,8 +131,7 @@ describe('processWebhookEvent records the event or fails loudly', () => {
     });
     await expect(
       processWebhookEvent(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client as any,
+        client as unknown as AnySupabaseClient,
         { id: 'evt_test_3', type: 'customer.subscription.updated', data: {} }
       )
     ).rejects.toThrow('Failed to record webhook event evt_test_3');

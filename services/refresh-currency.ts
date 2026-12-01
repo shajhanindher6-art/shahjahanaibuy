@@ -46,8 +46,18 @@
 
 export const DEFAULT_CURRENCY_CODE = 'USD';
 
-/** True when the code is a plausible ISO 4217 alpha-3 code. */
-export function isCurrencyCode(value: unknown): value is string {
+/**
+ * True when the code is a plausible ISO 4217 alpha-3 code.
+ *
+ * Phase 4 (security, L2): renamed from `isCurrencyCode` — the
+ * strict 51-currency-list checker in `lib/currency-converter.ts`
+ * already owns that name, and the two disagreed (`XXX` passes
+ * this format-only check, fails the strict one). The distinct
+ * name makes it impossible to import the wrong one by
+ * autocomplete. This one is format-only by design: it says the
+ * string LOOKS like a code, never that the currency exists.
+ */
+export function isPlausibleCurrencyCode(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Z]{3}$/.test(value.trim().toUpperCase());
 }
 

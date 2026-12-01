@@ -48,6 +48,7 @@ import {
   type MerchantSyncReliability,
 } from './merchant-reliability-score';
 import { recordAiRecommendation } from './ai-recommendation-audit';
+import { isDealExpired } from './commerce';
 
 export interface RankedDealsResult {
   deals: Array<
@@ -177,7 +178,9 @@ function deriveDiscountPercentage(
  *   base 50
  *   + claimed discount% × 0.5 (the merchant's stated %, or the
  *     Phase 0 derivation for fixed deals; null → 0)
- *   + 20 flash (ends < 24h)
+ *   + 20 flash (ends < 24h AND not expired — an expired deal
+ *     ends in negative hours, so the old bare `< 24` test paid
+ *     it the flash bonus; Overnight B1)
  *   + 15 discountValue ≥ $30
  *   + VALUE TERM (Phase 2, §12 #59): +10 when the current
  *     recorded price is at or within 5% above the lowest recorded
@@ -214,7 +217,9 @@ function deriveDiscountPercentage(
  * aiScore ≥ 75 AND a `validated` discount validation — no
  * featured flag without price evidence. A high score on thin or
  * pattern-flagged history is ranked, never featured. (Section 21,
- * E-P1-3: a scored-low merchant is never featured either.)
+ * E-P1-3: a scored-low merchant is never featured either.
+ * Overnight B1: an expired deal is never featured either,
+ * however high it scores.)
  */
 export function scoreDeal(
   deal: Deal,
@@ -225,8 +230,16 @@ export function scoreDeal(
   validation?: DealDiscountValidation,
   reliability?: MerchantSyncReliability | null
 ): { aiScore: number; isFeatured: boolean } {
+  // Overnight B1 (C1) — an expired deal earns NO flash bonus and
+  // is never featured: the old bare `hoursUntilEnd < 24` test was
+  // true for negative hours too, so an expired deal scored +20
+  // for "ending soon". Flash needs a live window ending within
+  // 24h; the featured gate needs a live deal, full stop.
+  // isDealExpired is the same boundary getDeals uses (end == now
+  // is expired; missing/unparseable end is expired).
+  const expired = isDealExpired(deal.endAt, now.getTime());
   const hoursUntilEnd = (new Date(deal.endAt).getTime() - now.getTime()) / (60 * 60 * 1000);
-  const isFlash = hoursUntilEnd < 24;
+  const isFlash = !expired && hoursUntilEnd < 24;
 
   let aiScore = 50;
   // Section 21, Stage E (E-P1-2): claimed-discount terms count
@@ -254,9 +267,10 @@ export function scoreDeal(
   // Featured needs price evidence, not just a high score: the
   // validation must have passed. Callers that have no validation
   // (no history fetched) pass undefined → not featured. A
-  // scored-low merchant is never featured either (E-P1-3).
+  // scored-low merchant is never featured either (E-P1-3), and
+  // neither is an expired deal (Overnight B1).
   const isFeatured =
-    aiScore >= 75 && validation?.status === 'validated' && !lowReliability;
+    aiScore >= 75 && validation?.status === 'validated' && !lowReliability && !expired;
   return { aiScore, isFeatured };
 }
 
@@ -346,8 +360,22 @@ export async function getRankedDeals(
       };
     });
 
-    const categories = Array.from(new Set(deals.map((d) => d.dealType)));
     const dealsWithPrices = await attachCurrentPrices(supabase, deals);
+
+    // Overnight B1 (C1) — expiry filter on the CACHED path:
+    // deal_rankings rows outlive the deals they rank (a row
+    // written before expiry stays readable), so after hydration
+    // and BEFORE any scoring, drop every row whose deal has
+    // ended. isDealExpired is the same boundary getDeals uses
+    // (end == now is expired; missing/unparseable end is
+    // expired). Rows with no deal row at all are kept — they are
+    // missing data, not proven-expired deals, and the old code
+    // kept them too. Everything downstream (history, reliability,
+    // scoring, dedupe, audit, categories) reads only the live rows.
+    const now = new Date();
+    const liveDeals = dealsWithPrices.filter(
+      (d) => !d.deal || !isDealExpired(d.deal.endAt, now.getTime())
+    );
 
     // Section 19, Phase 2 (§12 #23/#59/#60): history validation
     // for every ranked product (one getPriceHistory call per
@@ -358,9 +386,9 @@ export async function getRankedDeals(
     // validation passing.
     const historyByProduct = await fetchDealHistoryByProduct(
       supabase,
-      dealsWithPrices.map((d) => d.productId).filter(Boolean) as string[]
+      liveDeals.map((d) => d.productId).filter(Boolean) as string[]
     );
-    const validateRow = (d: (typeof dealsWithPrices)[number]) => {
+    const validateRow = (d: (typeof liveDeals)[number]) => {
       if (!d.deal || !d.productId) return undefined;
       const history = historyByProduct.get(d.productId);
       if (!history) return undefined;
@@ -372,16 +400,15 @@ export async function getRankedDeals(
       });
     };
 
-    const now = new Date();
     // Section 21, Stage E (E-P1-3): one sync-reliability score
     // per distinct deal merchant — scored-low merchants lose 10
     // aiScore points and can never be featured (see scoreDeal).
     // Unknown merchants (no data) cost nothing.
     const reliabilityByMerchant = await fetchMerchantSyncReliability(
       supabase,
-      dealsWithPrices.map((d) => d.deal?.merchantId ?? null).filter(Boolean) as string[]
+      liveDeals.map((d) => d.deal?.merchantId ?? null).filter(Boolean) as string[]
     );
-    const honest: RankedDealsResult['deals'] = dealsWithPrices.map((d) => {
+    const honest: RankedDealsResult['deals'] = liveDeals.map((d) => {
       // S2-5 — the fallback arm (`d.discountPercentage`) is the
       // STORED discount % at rank time (see the note at the
       // deal_rankings read above): it applies only to deal types
@@ -460,6 +487,9 @@ export async function getRankedDeals(
       },
     });
 
+    // Categories come from the live rows only — an expired deal's
+    // type is not an available category (see the C1 filter above).
+    const categories = Array.from(new Set(deduped.map((d) => d.dealType)));
     return { deals: deduped, total: deduped.length, categories };
   } catch (err) {
     logger.error('getRankedDeals: unexpected error', { error: String(err) });
@@ -478,7 +508,9 @@ async function generateFreshRankings(
     .select('id, product_id, merchant_id, title, description, deal_type, discount_type, discount_value, start_at, end_at, coupon_code, url, active')
     .eq('active', true)
     .is('deleted_at', null)
-    .gte('end_at', new Date().toISOString())
+    // Overnight B1 (L1) — `.gt`, not `.gte`: the boundary matches
+    // isDealExpired (end == now is expired), as in getDeals.
+    .gt('end_at', new Date().toISOString())
     .order('discount_value', { ascending: false })
     .limit(limit * 2);
 
@@ -533,7 +565,11 @@ async function generateFreshRankings(
     const savingsAmount = deal.discountType === 'fixed' ? deal.discountValue : 0;
 
     const hoursUntilEnd = (new Date(deal.endAt).getTime() - now.getTime()) / (60 * 60 * 1000);
-    const isFlash = hoursUntilEnd < 24;
+    // Overnight B1 (C1) — same flash rule as scoreDeal: an expired
+    // deal (negative hours) is not a flash deal. Unreachable in
+    // production (the .gt filter above already excludes it), but
+    // the label must never contradict the score.
+    const isFlash = hoursUntilEnd >= 0 && hoursUntilEnd < 24;
     const isCoupon = !!deal.couponCode;
 
     let dealType = 'general';
@@ -586,6 +622,25 @@ async function generateFreshRankings(
         ? (reliabilityByMerchant.get(deal.merchantId) ?? null)
         : null,
     });
+
+    // Overnight B1 (M8) — prune on write: delete this deal's
+    // existing ranking rows BEFORE inserting the fresh one, so
+    // re-ranking never stacks duplicate rows for the same deal.
+    // The cached path only re-ranks when the rankings query comes
+    // back empty — e.g. a deal_type filter with no rows of that
+    // type, or a transient query error — and each such run used
+    // to append another row for the same deal. The delete is
+    // awaited so it lands before the insert; a prune failure is
+    // best-effort (warn, then insert anyway) — a stale duplicate
+    // must never cost the ranking itself.
+    try {
+      await supabase.from('deal_rankings').delete().eq('deal_id', deal.id);
+    } catch (err) {
+      logger.warn('generateFreshRankings: ranking prune failed', {
+        dealId: deal.id,
+        error: String(err),
+      });
+    }
 
     void supabase.from('deal_rankings').insert({
       deal_id: deal.id,

@@ -23,13 +23,19 @@
  * server-side writes. No policy change was needed, so no new
  * migration was written. If SUPABASE_SERVICE_ROLE_KEY is unset
  * the route now fails honestly with 503 instead of a false 200.
+ *
+ * S2#11 live-mode guard (N-L-02): same rule as checkout/portal —
+ * a live key without STRIPE_LIVE_LAUNCHED=true is refused with 503
+ * before signature verification, so a misconfigured live key can
+ * never grant paid plans through webhook events.
  */
 
 import type { NextRequest } from 'next/server';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
 import { apiSuccess, badRequest, internalError, serviceUnavailable } from '@/lib/api/responses';
-import { getStripe } from '@/lib/stripe';
+import { getStripe, isStripeLiveModeBlocked } from '@/lib/stripe';
 import { env } from '@/lib/config/env';
+import { logger } from '@/lib/config/logger';
 import { processWebhookEvent } from '@/services/stripe';
 import { rateLimitResponse, getClientIp } from '@/lib/api/middleware';
 import { logApiError } from '@/lib/api/error-logging';
@@ -47,6 +53,24 @@ export async function POST(request: NextRequest) {
   const stripe = getStripe();
   if (!stripe) {
     return badRequest('Stripe is not configured');
+  }
+
+  // S2#11 live-mode guard (N-L-02): same rule as checkout/portal —
+  // a live secret key alone never enables live billing. While
+  // STRIPE_LIVE_LAUNCHED is not explicitly 'true', live webhook
+  // events are refused with 503 + a loud log. Test mode is never
+  // blocked. Checked before signature verification, so a
+  // misconfigured live key is refused outright instead of reaching
+  // processWebhookEvent, which would otherwise grant paid plans
+  // via syncSubscriptionFromStripe while checkout refuses live
+  // sessions.
+  if (isStripeLiveModeBlocked()) {
+    logger.error('STRIPE LIVE MODE BLOCKED: live key set without a deliberate launch approval', {
+      endpoint: 'webhooks.stripe',
+    });
+    return serviceUnavailable(
+      'Live payments are not launched yet. Stripe stays in test mode until the owner deliberately enables live mode.'
+    );
   }
 
   const webhookSecret = env.stripeWebhookSecret;

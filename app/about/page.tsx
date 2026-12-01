@@ -7,11 +7,25 @@ import { SiteFooter } from '@/components/layout/site-footer';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'About — SmartBuy AI',
+  title: 'About',
   description:
     'What SmartBuy AI is, what it does, and how it works — honest price tracking, deal scores, and reviews from real people only.',
   alternates: {
     canonical: `${appConfig.url}/about`,
+  },
+  openGraph: {
+    title: 'About — SmartBuy AI',
+    description:
+      'What SmartBuy AI is, what it does, and how it works — honest price tracking, deal scores, and reviews from real people only.',
+    url: `${appConfig.url}/about`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'About — SmartBuy AI',
+    description:
+      'What SmartBuy AI is, what it does, and how it works — honest price tracking, deal scores, and reviews from real people only.',
   },
 };
 
@@ -79,7 +93,7 @@ export default function AboutPage() {
             .
           </p>
           <p className="mt-4 text-muted-foreground">
-            The site works in 20 languages — 167 interface strings are
+            The site works in 20 languages — 168 interface strings are
             translated, and 12 of the 20 languages are machine-translated, so all
             other content, including product pages and guides, stays English —
             and across 61 regions, with local stores

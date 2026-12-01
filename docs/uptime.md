@@ -8,7 +8,11 @@ Two layers, both free:
    from those rows only.
 2. **UptimeRobot (owner-side, free plan)** — an external monitor that
    emails the owner when the site goes down. The app cannot create this
-   account; the owner steps below take ~10 minutes.
+   account; the owner steps below take ~10 minutes. Point it at the public
+   shallow health endpoint `GET /api/v1/health` (Cycle 4, M-06) so it alerts
+   only on a real app outage — a dependency failure (auth/Stripe/AI) is
+   reported in that endpoint's body, never as a 503. The deep check lives at
+   admin-only `GET /api/v1/admin/health` and is not for public monitors.
 
 ## Honest states — read before interpreting /status
 
@@ -21,8 +25,14 @@ Two layers, both free:
 - **An empty incident list** means no incidents have been recorded
   since monitoring started — not that nothing ever went wrong before.
 - **A single failed check is never auto-promoted to an incident.**
-  Incidents are human-recorded (see "Recording an incident" below),
-  because one failed check can be a blip, a deploy, or a monitor hiccup.
+  Two CONSECUTIVE failed checks for the same target DO open one
+  (Cycle 4, M-116): the check runner inserts an incident with
+  status `investigating` and title `Uptime check failing:
+  <target>`, because one failure can be a blip, a deploy, or a
+  monitor hiccup, but two in a row at a 5-minute cadence is a
+  real outage signal. An already-open incident for the target is
+  never duplicated. Human-recorded incidents (see "Recording an
+  incident" below) still work exactly as before.
 
 ## Owner step 1 — schedule the in-app check runner (cron-job.org)
 
@@ -65,6 +75,14 @@ second job with body `{"target_url": "https://shahjahanaibuy-b1zp.vercel.app/pro
    slightly from the in-app % because the two checkers run on different
    schedules. That is expected; neither is "the" uptime, both are
    recorded measurements.
+6. (Optional, health-endpoint monitor) Add a second monitor of type
+   **HTTP(S) keyword** (free plan) on
+   `https://shahjahanaibuy-b1zp.vercel.app/api/v1/health` with keyword
+   `"healthy"` — it goes down only when the app itself stops responding,
+   and stays up through a dependency failure (the body then says
+   `degraded` instead). Do not point a monitor at
+   `/api/v1/admin/health`: it is admin-only and returns 503 on any
+   dependency failure, which would page the owner for a Stripe/AI blip.
 
 ## Recording an incident
 
@@ -93,7 +111,8 @@ list on `/status`.
 | Event | Who is notified | How |
 |---|---|---|
 | Site down (external) | Owner | UptimeRobot email (owner step 2) |
-| Check runner records a failure | Nobody automatically | The failed row is visible in `uptime_checks` and on `/status`; the owner opens an incident manually |
+| Check runner records one failure | Nobody automatically | The failed row is visible in `uptime_checks` and on `/status`; no incident is opened |
+| Check runner records two consecutive failures | Nobody automatically (yet) | An incident is auto-opened (`investigating`, title `Uptime check failing: <target>`) and visible on `/status`; wiring it into the webhook hub is an owner decision |
 | Incident opened | Visitors | `/status` shows it immediately |
 
 There is deliberately no automatic WhatsApp/Telegram alert from the

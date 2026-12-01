@@ -51,6 +51,15 @@ interface CatalogProduct {
 
 export function PersonalizedDeals() {
   const { user } = useAuth();
+  // Cycle 5 (M-94): the loading sentence ("Finding deals picked
+  // for you…") was the SSR HTML crawlers and guests saw — the
+  // section is client-only, so its first paint is always the
+  // loading state. Gate the first render behind mount: SSR HTML
+  // carries no loading sentence (the homepage already has the
+  // generic SmartDealWidget above for guests/crawlers), and the
+  // loading state only appears after mount, while a real
+  // personalization fetch is actually running.
+  const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [empty, setEmpty] = useState(false);
   const [error, setError] = useState(false);
@@ -59,6 +68,7 @@ export function PersonalizedDeals() {
 
   useEffect(() => {
     let cancelled = false;
+    setMounted(true);
 
     async function load() {
       setLoading(true);
@@ -216,6 +226,12 @@ export function PersonalizedDeals() {
       cancelled = true;
     };
   }, [user]);
+
+  // M-94: before mount (including SSR) render nothing — no
+  // "Finding deals…" sentence in static HTML.
+  if (!mounted) {
+    return null;
+  }
 
   if (loading) {
     return (

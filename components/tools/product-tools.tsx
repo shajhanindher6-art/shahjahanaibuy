@@ -87,6 +87,16 @@ export function ProductTools({
               <li key={`${product.slug}::${link.href}::${link.label}`}>
                 <Link
                   href={link.href}
+                  // SEO Batch 2 (L-04): a link carrying ?product= /
+                  // ?device= / ?current= / ?products= opens a
+                  // parameterised tool view, not a page of its own
+                  // — the clean tool URL is the indexable one (it
+                  // is in the sitemap and linked from the /tools
+                  // hub, and the tool pages canonicalise param
+                  // variants to the bare URL), so the parameterised
+                  // variant is nofollow. A bare link (e.g. /compare
+                  // with no product id) keeps no rel attribute.
+                  rel={link.href.includes('?') ? 'nofollow' : undefined}
                   className="font-medium underline-offset-4 hover:underline"
                 >
                   {link.label} →

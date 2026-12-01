@@ -111,10 +111,17 @@ function renderViewportMeta(viewport: {
 }
 
 describe('RootLayout — viewport meta (render test, not source grep)', () => {
-  it('the real root layout renders (skip link, theme-color, children)', () => {
-    const html = renderToStaticMarkup(
-      createElement(RootLayout, null, createElement('main', null, 'hello-test'))
-    );
+  it('the real root layout renders (skip link, theme-color, children)', async () => {
+    // Phase 5.5 Task C (i18n Option A): RootLayout is async — it
+    // awaits loadServerLocale() before first paint. A sync
+    // renderToStaticMarkup(createElement(RootLayout)) cannot render
+    // an async component (it returns a Promise), so the test awaits
+    // the component function first and renders the resolved element.
+    // Same assertions as before — the layout output is unchanged.
+    const element = await RootLayout({
+      children: createElement('main', null, 'hello-test'),
+    });
+    const html = renderToStaticMarkup(element);
     expect(html).toContain('Skip to content');
     expect(html).toContain('name="theme-color"');
     expect(html).toContain('hello-test');

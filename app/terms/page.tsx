@@ -5,11 +5,25 @@ import { LocalizedHeading } from '@/components/i18n/localized-heading';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Terms of Service — SmartBuy AI',
+  title: 'Terms of Service',
   description:
     'SmartBuy AI Terms of Service (draft for owner review): using the site, accounts, retailer links, affiliate links, and plans.',
   alternates: {
     canonical: `${appConfig.url}/terms`,
+  },
+  openGraph: {
+    title: 'Terms of Service — SmartBuy AI',
+    description:
+      'SmartBuy AI Terms of Service (draft for owner review): using the site, accounts, retailer links, affiliate links, and plans.',
+    url: `${appConfig.url}/terms`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Terms of Service — SmartBuy AI',
+    description:
+      'SmartBuy AI Terms of Service (draft for owner review): using the site, accounts, retailer links, affiliate links, and plans.',
   },
 };
 

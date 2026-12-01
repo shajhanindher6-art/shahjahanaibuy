@@ -15,6 +15,12 @@
  * need a full year of data." Months with no events are simply not
  * listed; days with no events are plain cells, never zero-filled
  * claims.
+ *
+ * Phase 5.5 Task A — historical vs live: the day cells and
+ * `totalDeals` are HISTORY (deal-start events, live or expired);
+ * `activeDeals` / `expiredDeals` split those events by whether
+ * the deal window has ended. Never read `totalDeals` as live
+ * offers — read `activeDeals`.
  */
 
 export interface HotspotDropEvent {
@@ -27,6 +33,15 @@ export interface HotspotDealEvent {
   /** ISO date the deal started. */
   date: string;
   dealId: string;
+  /**
+   * Phase 5.5 Task A — ISO end of the deal window, when known.
+   * The calendar is a HISTORICAL record: a deal-start event stays
+   * on its day even after the deal ends. `endAt` is what lets the
+   * builder tell a still-live offer from a past one — an event
+   * with a missing or unparseable end is never counted active
+   * (fail-safe, same rule as `isDealExpired`).
+   */
+  endAt?: string | null;
 }
 
 export interface HotspotDay {
@@ -49,7 +64,27 @@ export interface DealHotspots {
   /** Months with at least one event, newest first. */
   months: HotspotMonth[];
   totalDrops: number;
+  /**
+   * Historical deal-start events (all of them, live or expired):
+   * the calendar records that a deal STARTED on a day, so an
+   * expired deal's start cell is historically correct and stays.
+   */
   totalDeals: number;
+  /**
+   * Phase 5.5 Task A — deal-start events whose deal window has
+   * NOT ended yet at `now` (end_at strictly after now). This is
+   * the only hotspot count that may be read as "live offers";
+   * `totalDeals` is history, not liveness.
+   */
+  activeDeals: number;
+  /**
+   * Phase 5.5 Task A — deal-start events whose deal window HAS
+   * ended at `now`. Events with a missing or unparseable end_at
+   * count in `totalDeals` (the start really happened) but in
+   * neither `activeDeals` nor `expiredDeals` — their liveness is
+   * unknown, never guessed.
+   */
+  expiredDeals: number;
   /** Days spanned by the recorded price history (0 when none). */
   historyDays: number;
   coverageNote: string;
@@ -72,8 +107,14 @@ export function buildDealHotspots(args: {
   historyStart: string | null;
   /** ISO end of the recorded price history, or null when none. */
   historyEnd: string | null;
+  /**
+   * Phase 5.5 Task A — the instant liveness is judged at
+   * (defaults to now). Boundary: end_at == now counts as expired.
+   */
+  now?: Date;
 }): DealHotspots {
   const { drops, deals, historyStart, historyEnd } = args;
+  const nowMs = (args.now ?? new Date()).getTime();
 
   const dayMap = new Map<string, { drops: number; deals: number }>();
   const bump = (date: string, field: 'drops' | 'deals') => {
@@ -116,10 +157,28 @@ export function buildDealHotspots(args: {
       ? `Based on ${historyDays} day${historyDays === 1 ? '' : 's'} of recorded price history — seasonal patterns need a full year of data.`
       : 'No recorded price history yet — no hotspots to show.';
 
+  // Phase 5.5 Task A — split the historical deal-start events
+  // into still-live vs already-ended offers. The day cells above
+  // stay historical (a start event is a fact even after expiry);
+  // only these two counts speak about liveness, and an event
+  // whose end is unknown counts in neither.
+  const validDealEvents = deals.filter((d) => dayKey(d.date) !== null);
+  let activeDeals = 0;
+  let expiredDeals = 0;
+  for (const d of validDealEvents) {
+    if (d.endAt === undefined || d.endAt === null) continue;
+    const endMs = new Date(d.endAt).getTime();
+    if (!Number.isFinite(endMs)) continue;
+    if (endMs > nowMs) activeDeals += 1;
+    else expiredDeals += 1;
+  }
+
   return {
     months,
     totalDrops: drops.filter((d) => dayKey(d.date) !== null).length,
-    totalDeals: deals.filter((d) => dayKey(d.date) !== null).length,
+    totalDeals: validDealEvents.length,
+    activeDeals,
+    expiredDeals,
     historyDays,
     coverageNote,
   };

@@ -5,9 +5,13 @@
  * can never drift apart on price or features.
  *
  * HONESTY — read before changing the CTAs:
- * - Payments are NOT live yet: Stripe is in test mode, so no paid
- *   plan can be bought today and no free trial is offered. No trial
- *   terms exist anywhere in the code. The Premium CTA stored in
+ * - Payments are NOT live yet: Stripe is not configured (no key
+ *   set), so no paid plan can be bought today and no free trial is
+ *   offered. When a key is configured but launch is not approved,
+ *   Stripe is in test mode instead — the banner and the first FAQ
+ *   below branch on isStripeConfigured() so neither state is ever
+ *   claimed while the other holds. No trial terms exist anywhere
+ *   in the code. The Premium CTA stored in
  *   lib/tiers.ts ("See Premium plans") links back to this page, so
  *   this page does NOT render tier.cta verbatim — HONEST_CTA below
  *   replaces it with "Create a free account". Do not "fix" this by
@@ -43,9 +47,9 @@ import { isStripeConfigured, isStripeLiveLaunchApproved, isStripeLiveMode } from
 import { buildFaqJsonLd, toJsonLd } from '@/lib/json-ld';
 
 export const metadata: Metadata = {
-  title: 'Pricing — SmartBuy AI',
+  title: 'Pricing',
   description:
-    'SmartBuy AI plans: Free, Premium ($9.99/month, planned price), Family (to be announced) and Team (custom). Payments are not live yet — Stripe is in test mode.',
+    'SmartBuy AI plans: Free, Premium ($9.99/month, planned price), Family (to be announced) and Team (custom). Payments are not live yet.',
   alternates: {
     canonical: `${appConfig.url}/pricing`,
   },
@@ -67,7 +71,10 @@ const HONEST_CTA: Record<TierId, { label: string; href: string }> = {
 /**
  * Section 14, chunk 9 — pricing FAQ. Every answer traces to a fact
  * already stated on this page or in lib/tiers.ts / lib/api-quota.ts:
- * payments are not live (Stripe test mode), there is no free trial
+ * payments are not live (Stripe not configured, or in test mode once
+ * a key is set — the first answer below is built inside the
+ * component from isStripeConfigured(), so the rendered FAQ and the
+ * FAQPage JSON-LD always agree with the banner), there is no free trial
  * (no trial terms exist anywhere), Family is "To be announced" and
  * Team is custom (owner decisions, never invented numbers). The same
  * list feeds the rendered FAQ and the FAQPage JSON-LD below, so the
@@ -173,16 +180,26 @@ export default function PricingPage() {
   // configured (off by default). Its FAQ entry joins the list
   // only then, so the JSON-LD and the rendered FAQ stay in sync.
   const starterConfigured = isStarterConfigured();
+  // The first FAQ ("Can I buy a paid plan today?") branches on live
+  // Stripe state, reusing the banner's two wordings: "test mode"
+  // only when a key is configured, "not configured yet" while no
+  // key is set. PRICING_FAQS above keeps the test-mode wording as
+  // its stored text; this override keeps the rendered FAQ and the
+  // FAQPage JSON-LD (both built from `faqs`) in sync with the banner.
+  const firstFaqAnswer = stripeConfigured
+    ? 'No — payments are not live yet. Stripe is in test mode, so no paid plan can be bought today. Creating an account is free, and the Premium price below is the planned price, not a live charge.'
+    : 'No — payments are not live yet. Stripe is not configured yet, so no paid plan can be bought today. Creating an account is free, and the Premium price below is the planned price, not a live charge.';
+  const baseFaqs = [{ ...PRICING_FAQS[0], answer: firstFaqAnswer }, ...PRICING_FAQS.slice(1)];
   const faqs = starterConfigured
     ? [
-        ...PRICING_FAQS,
+        ...baseFaqs,
         {
           question: 'Is there a Starter plan?',
           answer:
             'Starter is a planned smaller option. Its price is set by the owner and is not a live charge — payments are not live yet, so nothing is billed today.',
         },
       ]
-    : PRICING_FAQS;
+    : baseFaqs;
   // CSP Phase 2 nonce (set per request by middleware.ts), same source
   // /faq and the blog use — the JSON-LD script tag needs it or the
   // strict script-src policy blocks it.

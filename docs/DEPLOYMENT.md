@@ -120,6 +120,15 @@ Wired but dormant without keys. Generate once (`npx web-push generate-vapid-keys
 |----------|-------------|---------|
 | `CRON_SECRET` | Secret for cron endpoint auth (strong random string, ≥32 chars). Sent as `Authorization: Bearer <CRON_SECRET>`. | `your-secret-string` |
 
+**Rotation (Cycle 4, M-37):** the code enforces the ≥32-char rule — a shorter
+secret is rejected exactly like an unset one (fail closed, 401/500 depending
+on the route), so the table above is not just guidance. To rotate: (1)
+generate a new value with `openssl rand -hex 32` (64 hex chars); (2) set the
+same value in Vercel (Production env) **and** in every cron-job.org job
+header; (3) redeploy, then verify one cron call returns 200. Until step 2 is
+done in both places, cron calls fail — rotate Vercel and cron-job.org back to
+back, not hours apart.
+
 ### Smart-home webhook
 | Variable | Description | Example |
 |----------|-------------|---------|
@@ -265,6 +274,30 @@ Exactly **one** scheduler is expected: **cron-job.org**. There is no `vercel.jso
 | `POST /api/v1/monitoring/uptime/check` | Every 5 minutes | Uptime check runner (needs migration 032, otherwise `totalChecks` is 0) |
 | `POST /api/v1/alerts/check` | Unscheduled | No decision recorded on scheduling it |
 | `POST /api/v1/predictions/outcomes` | Unscheduled | No decision recorded on scheduling it |
+
+**Chunked refresh (Cycle 4, M-88):** the full price-refresh chain can exceed
+the Vercel Hobby 60-second ceiling, so the refresh route accepts
+`?waves=a…e` to run one wave at a time (a: eBay leg + pipeline + Best Buy
+sources; b: refresh + stock; c: alerts + hunts + digest + saved searches +
+outcomes; d: notifications + guest alerts; e: guest email). Schedule
+sequential follow-up calls in cron-job.org (e.g. five jobs staggered a few
+minutes apart, or one job per wave) — the response reports
+`waves: { selected, completed, nextWave }`, and each run row records a
+`cursor` (migration 076, **DO NOT APPLY** until after migration 040) so a
+later call can resume from the next wave instead of restarting. Default (no
+`?waves=`) still runs the whole chain as before. An invalid `?waves=` value
+returns 400 and starts no run.
+
+## Health endpoints (Cycle 4, M-06)
+
+- **Public shallow liveness:** `GET /api/v1/health` — DB ping only, no
+  auth/Stripe/AI. Always returns 200 while the app itself responds; the DB
+  state (`healthy`/`degraded`) is in the body. Point UptimeRobot at this
+  endpoint so it alerts only on a real app outage, not on a dependency
+  failure.
+- **Admin-only deep check:** `GET /api/v1/admin/health` — the old
+  200/503 contract (auth, Stripe, AI, freshness). Requires an admin session;
+  do not point a public monitor at it.
 
 ---
 

@@ -35,7 +35,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Catalog Freshness Dashboard — SmartBuy AI',
+  title: 'Catalog Freshness Dashboard',
   description:
     'How fresh is SmartBuy’s catalog data? A public per-product table: last recorded price date, price age in days, history points, and missing image or GTIN flags. Honest data health, no invented freshness.',
   alternates: {

@@ -121,13 +121,21 @@ export async function fetchProfileRoleName(
   client: AnySupabaseClient,
   userId: string
 ): Promise<string | null> {
-  const { data, error } = await client
-    .from('profiles')
-    .select(PROFILE_ROLE_SELECT)
-    .eq('id', userId)
-    .single();
-  if (error || !data) return null;
-  return resolveRoleName(data as unknown as ProfileRoleRow);
+  try {
+    const { data, error } = await client
+      .from('profiles')
+      .select(PROFILE_ROLE_SELECT)
+      .eq('id', userId)
+      .single();
+    if (error || !data) return null;
+    return resolveRoleName(data as unknown as ProfileRoleRow);
+  } catch {
+    // Task 12 (F6/H-6): an unexpected exception from the role
+    // read (not a returned error) is also a verification failure
+    // — return null so callers fail closed instead of leaking a
+    // raw internal error to the caller.
+    return null;
+  }
 }
 
 /**
@@ -142,14 +150,24 @@ export async function fetchProfileRoleWithPermissions(
   client: AnySupabaseClient,
   userId: string
 ): Promise<{ roleName: string; permissions: string[] } | null> {
-  const { data, error } = await client
-    .from('profiles')
-    .select(PROFILE_ROLE_SELECT)
-    .eq('id', userId)
-    .single();
-  if (error || !data) return null;
-  const row = data as unknown as ProfileRoleRow;
-  return { roleName: resolveRoleName(row), permissions: resolveRolePermissions(row) };
+  try {
+    const { data, error } = await client
+      .from('profiles')
+      .select(PROFILE_ROLE_SELECT)
+      .eq('id', userId)
+      .single();
+    if (error || !data) return null;
+    const row = data as unknown as ProfileRoleRow;
+    return { roleName: resolveRoleName(row), permissions: resolveRolePermissions(row) };
+  } catch {
+    // Task 12 (F6/H-6): an unexpected exception from the role
+    // read (not a returned error) is also a verification failure
+    // — return null so callers fail closed instead of leaking a
+    // raw internal error to the caller. `assertAdminServiceAccess`
+    // converts the null into the generic 'Admin access required'
+    // throw, so a verification failure never exposes internals.
+    return null;
+  }
 }
 
 /**
@@ -169,17 +187,37 @@ export async function fetchProfileRoleWithPermissions(
  *
  * Callers pass the already-authenticated user id (from
  * `requireAdmin` in routes, from `getUser()` in server pages).
- * The `adminUserId` parameter on the services is optional ONLY so
- * existing unit tests that exercise the data mapping without an
- * auth context keep compiling; every production caller passes it.
- * A service called without it performs the read unguarded, exactly
- * as before — the layout/route guard remains the only check on
- * that path, and that gap is documented on each service, not
- * hidden.
+ * Overnight B3 (L-6): `adminUserId` is REQUIRED in this signature
+ * — a guard that cannot name the user it verified must never be
+ * callable without one. Every production caller already narrows
+ * to a string before calling (each service checks
+ * `opts.adminUserId !== undefined` first), so no production call
+ * site changes. The runtime check below stays as defense-in-depth
+ * (and as the test-only escape hatch: a unit test that calls a
+ * service without an auth context gets a clear throw, never an
+ * unguarded read). NOTE — the services' own `opts.adminUserId`
+ * is still optional, and a service called without it still skips
+ * this guard entirely (the layout/route guard remains the only
+ * check on that path). Closing that gap means making the id
+ * required in the services' option types too — out of scope for
+ * B3, which owns only this file; it is a follow-up, not done here.
+ *
+ * Task 12 (F6/H-6): that follow-up is DONE here. The option type
+ * below is the single shared contract — `adminUserId` is REQUIRED
+ * (no `?`, no `= {}` default), so TypeScript forces every caller
+ * to name the admin it verified, and the runtime assert below
+ * re-verifies that id against the live role on every call. A
+ * service called without an admin id no longer compiles, and a
+ * service called with a non-admin id throws before touching its
+ * tables. The services that previously defined their own local
+ * (optional) `AdminServiceOptions` now import this one.
  */
+export interface AdminServiceOptions {
+  adminUserId: string;
+}
 export async function assertAdminServiceAccess(
   client: AnySupabaseClient,
-  adminUserId: string | null | undefined
+  adminUserId: string
 ): Promise<void> {
   if (!adminUserId) {
     throw new Error('Admin access required');

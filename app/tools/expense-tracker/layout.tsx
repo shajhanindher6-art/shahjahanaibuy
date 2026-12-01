@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Expense tracker — SmartBuy AI',
+  title: 'Expense tracker',
   description: 'Monthly spend by category, from expenses you record yourself. The amount is always entered by you or taken from a recorded price — never guessed.',
   alternates: {
     canonical: `${appConfig.url}/tools/expense-tracker`,

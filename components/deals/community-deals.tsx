@@ -216,7 +216,7 @@ export function CommunityDeals() {
                   </Button>
                 )}
                 {deal.source_url && (
-                  <a className="text-sm text-blue-600 underline" href={deal.source_url} target="_blank" rel="noopener noreferrer">
+                  <a className="text-sm text-blue-600 underline" href={deal.source_url} target="_blank" rel="nofollow sponsored noopener noreferrer">
                     Source
                   </a>
                 )}

@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { TransparencyBlock } from '@/components/ai/transparency-block';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { EmptyState } from '@/components/ui/empty-state';
 
@@ -178,7 +179,8 @@ export default function RecommendationsPage() {
               >
                 <CardContent className="p-4">
                   <div className="mb-3 h-40 overflow-hidden rounded-lg bg-muted">
-                    {item.imageUrl ? (
+                    {/* Phase 4 (Audit 3): render gate. */}
+                    {item.imageUrl && isRenderableImageUrl(item.imageUrl) ? (
                       <Image src={item.imageUrl} alt={item.name} width={480} height={320} className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex h-full items-center justify-center">
@@ -210,7 +212,8 @@ export default function RecommendationsPage() {
             >
               <CardContent className="p-4">
                 <div className="mb-3 h-40 overflow-hidden rounded-lg bg-muted">
-                  {rec.product.imageUrl ? (
+                  {/* Phase 4 (Audit 3): render gate. */}
+                  {rec.product.imageUrl && isRenderableImageUrl(rec.product.imageUrl) ? (
                     <Image src={rec.product.imageUrl} alt={rec.product.name} width={480} height={320} className="h-full w-full object-cover" />
                   ) : (
                     <div className="flex h-full items-center justify-center">

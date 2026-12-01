@@ -246,6 +246,15 @@ export function evaluateRefreshHealth(input: EvaluateRefreshHealthInput): Refres
   };
 }
 
+// Task 12 (F6/H-6) — DELIBERATELY NOT GATED. This function
+// is SHARED, not admin-only: the public /status page calls it
+// with its session client, and the data it reads
+// (`price_refresh_runs`) is public by design — migration 040
+// grants an anon-SELECT policy on it. The `adminUserId` option
+// exists for call-site consistency but is intentionally
+// ignored (`void opts` below); requiring it would break the
+// public status page. Do NOT add an assert here without
+// re-checking the /status page caller.
 export interface GetRefreshMonitorStateOptions {
   adminUserId?: string;
 }
@@ -262,11 +271,11 @@ export async function getRefreshMonitorState(
 ): Promise<RefreshHealth> {
   const cronSecretConfigured = Boolean(process.env.CRON_SECRET);
   try {
+    void opts;
     const { runs, tableMissing } = await getRecentRefreshRuns(
       supabase,
       REFRESH_MONITOR_RUNS
     );
-    void opts;
     return evaluateRefreshHealth({
       runs: runs.map(toEvidence),
       runsTableMissing: tableMissing,

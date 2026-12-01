@@ -181,7 +181,7 @@ describe('refresh waves run concurrently where independent (item 37)', () => {
       serviceMocks.createServiceClient.mockReturnValue({
         from: (table: string) => new FakeQuery(table, tables),
       });
-      process.env.CRON_SECRET = 'test-secret';
+      process.env.CRON_SECRET = 'cron-test-token-0123456789abcdefgh';
 
       // Barrier: each step signals it started, then waits until
       // BOTH have started. Sequential execution deadlocks (the
@@ -217,7 +217,7 @@ describe('refresh waves run concurrently where independent (item 37)', () => {
 
       const req = new NextRequest('http://localhost/api/v1/prices/refresh', {
         method: 'POST',
-        headers: { authorization: 'Bearer test-secret', 'x-real-ip': '203.0.113.97' },
+        headers: { authorization: 'Bearer cron-test-token-0123456789abcdefgh', 'x-real-ip': '203.0.113.97' },
       });
       const res = await refreshPOST(req);
       expect(res.status).toBe(200);
@@ -226,8 +226,10 @@ describe('refresh waves run concurrently where independent (item 37)', () => {
       // contract holds under the parallel waves). 'outcomes' is the
       // Section 19, Phase 3 (§12 #34) prediction-outcome step,
       // which runs in wave C with the other post-refresh steps.
+      // 'bestbuySources' is the Phase 4 (G1) Best Buy link step,
+      // wired as a Wave-A step after pipeline.
       expect(Object.keys(body.data.steps).sort()).toEqual(
-        ['alertExpiry', 'alerts', 'digest', 'ebay', 'guestAlerts', 'guestEmail', 'hunts', 'notifications', 'outcomes', 'pipeline', 'refresh', 'savedSearches', 'stock']
+        ['alertExpiry', 'alerts', 'bestbuySources', 'digest', 'ebay', 'guestAlerts', 'guestEmail', 'hunts', 'notifications', 'outcomes', 'pipeline', 'refresh', 'savedSearches', 'stock']
       );
       expect(routeMocks.checkPriceAlerts).toHaveBeenCalled();
       expect(routeMocks.runHunts).toHaveBeenCalled();

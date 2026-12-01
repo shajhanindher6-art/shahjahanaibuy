@@ -28,7 +28,7 @@ const EXAMPLE_SLUG = 'macbook-air-13';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Embeddable Price Widgets — SmartBuy AI',
+  title: 'Embeddable Price Widgets',
   description:
     'Put a live SmartBuy price — or price history — on your own blog or site with one copy-paste snippet. Widgets show recorded merchant prices for a real catalog product.',
   alternates: {

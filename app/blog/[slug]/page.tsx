@@ -28,12 +28,12 @@ export async function generateMetadata({
   params: { slug: string };
 }): Promise<Metadata> {
   const post = getPostBySlug(params.slug);
-  if (!post) return { title: 'Blog — SmartBuy AI' };
+  if (!post) return { title: 'Blog' };
   const url = `${appConfig.url}/blog/${post.slug}`;
   const author = optionalPostField(post, 'author');
   const lastUpdated = optionalPostField(post, 'lastUpdated');
   return {
-    title: `${post.title} — SmartBuy AI Blog`,
+    title: post.title,
     description: post.excerpt,
     alternates: { canonical: url },
     openGraph: {

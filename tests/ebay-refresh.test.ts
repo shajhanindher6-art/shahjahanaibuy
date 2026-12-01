@@ -116,6 +116,7 @@ function fakeSupabase(seed: {
   merchants?: Row[];
   products?: Row[];
   merchantProducts?: Row[];
+  auditLogs?: Row[];
   usageCalls?: number | null;
 }) {
   const tables: Record<string, Row[]> = {
@@ -138,6 +139,9 @@ function fakeSupabase(seed: {
       },
     ],
     merchant_products: seed.merchantProducts ?? [],
+    // Phase 2 (orphan prevention): the refresh audits rejected
+    // orphan attempts into audit_logs.
+    audit_logs: seed.auditLogs ?? [],
     ebay_daily_usage:
       seed.usageCalls === undefined || seed.usageCalls === null
         ? []
@@ -295,6 +299,45 @@ describe('refreshEbayPrices', () => {
     });
   });
 
+  it('refuses to write a listing when the product vanishes mid-run, and audits the refusal', async () => {
+    // Phase 2 (orphan prevention): the product was read from
+    // `products` at the start of the run; the search deletes it
+    // before the merchant write. With the live product FK
+    // missing, the insert would otherwise succeed and strand a
+    // dangling row. The product counts as FAILED (loud, never a
+    // silent skip), nothing is written, one audit_logs row is.
+    const db = fakeSupabase({ auditLogs: [] });
+    const searchFn: EbaySearchFn = async () => {
+      db.tables.products = [];
+      return {
+        ok: true,
+        source: 'ebay-browse-api',
+        listings: [fakeListing()],
+      };
+    };
+    const result = await refreshEbayPrices(
+      db as unknown as Parameters<typeof refreshEbayPrices>[0],
+      { searchFn, noRetryDelay: true }
+    );
+    expect(result).toMatchObject({ checked: 1, failed: 1, inserted: 0, updated: 0 });
+    expect(result.products[0]).toMatchObject({
+      slug: 'macbook-air-13',
+      outcome: 'failed',
+    });
+    expect(db.tables.merchant_products).toHaveLength(0);
+    expect(db.tables.audit_logs).toHaveLength(1);
+    expect(db.tables.audit_logs[0]).toMatchObject({
+      action: 'merchant_listing.rejected_orphan',
+      resource: 'merchant_products',
+      resource_id: 'p-macbook',
+    });
+    expect(
+      String(
+        (db.tables.audit_logs[0].metadata as Record<string, unknown>).source
+      )
+    ).toBe('ebay-browse-api');
+  });
+
   it('skips a mismatch and records no price', async () => {
     const db = fakeSupabase({});
     const searchFn: EbaySearchFn = async () => ({
@@ -338,6 +381,40 @@ describe('refreshEbayPrices', () => {
       { searchFn, noRetryDelay: true }
     );
     expect(result).toMatchObject({ skippedUnknownCurrency: 1, inserted: 0 });
+  });
+
+  it('skips a listing with NO currency instead of defaulting to USD (H4)', async () => {
+    // Phase 4 (security, H4): the old `(match.currency ?? 'USD')`
+    // recorded a currency-less row as dollars and stamped it
+    // verified. A null currency is now the same skip as an
+    // unknown code.
+    const db = fakeSupabase({});
+    const searchFn: EbaySearchFn = async () => ({
+      ok: true,
+      source: 'ebay-browse-api',
+      listings: [fakeListing({ currency: null })],
+    });
+    const result = await refreshEbayPrices(
+      db as unknown as Parameters<typeof refreshEbayPrices>[0],
+      { searchFn, noRetryDelay: true }
+    );
+    expect(result).toMatchObject({ skippedUnknownCurrency: 1, inserted: 0 });
+  });
+
+  it('fails a $0 listing instead of stamping it verified (H4)', async () => {
+    // Phase 4 (security, H4): a free / placeholder listing must
+    // never display as a verified $0 price. No row is written.
+    const db = fakeSupabase({});
+    const searchFn: EbaySearchFn = async () => ({
+      ok: true,
+      source: 'ebay-browse-api',
+      listings: [fakeListing({ price: 0 })],
+    });
+    const result = await refreshEbayPrices(
+      db as unknown as Parameters<typeof refreshEbayPrices>[0],
+      { searchFn, noRetryDelay: true }
+    );
+    expect(result).toMatchObject({ failed: 1, inserted: 0 });
   });
 
   it('stops the run as not-configured without failing it', async () => {
@@ -416,5 +493,50 @@ describe('refreshEbayPrices', () => {
     );
     expect(result.checked).toBe(0);
     expect(calls).toBe(0);
+  });
+
+  // Cycle 3 (M-66) — a failed verification stamp is surfaced on
+  // the run result instead of being swallowed: the price row is
+  // live-checked, but the product must never read as verified
+  // when the stamp did not land.
+  it('surfaces a refused verification stamp instead of reporting the product verified', async () => {
+    const db = fakeSupabase({});
+    // The listing matches, but its URL is an eBay search page —
+    // the gate's product-url leg refuses the stamp.
+    const searchFn: EbaySearchFn = async () => ({
+      ok: true,
+      source: 'ebay-browse-api',
+      listings: [
+        fakeListing({ itemWebUrl: 'https://www.ebay.com/sch/i.html?_nkw=macbook' }),
+      ],
+    });
+    const result = await refreshEbayPrices(
+      db as unknown as Parameters<typeof refreshEbayPrices>[0],
+      { searchFn, noRetryDelay: true }
+    );
+    expect(result).toMatchObject({ checked: 1, inserted: 1, failed: 0 });
+    expect(result.verificationFailures).toBe(1);
+    expect(result.products[0].verificationError).toContain('product-url');
+    // The price row still landed (the check was real); only the
+    // stamp is missing.
+    expect(db.tables.merchant_products).toHaveLength(1);
+    expect(db.tables.products[0].price_verification_status).not.toBe('verified');
+  });
+
+  it('counts no verification failure when the stamp lands', async () => {
+    const db = fakeSupabase({});
+    const searchFn: EbaySearchFn = async () => ({
+      ok: true,
+      source: 'ebay-browse-api',
+      listings: [fakeListing()],
+    });
+    const result = await refreshEbayPrices(
+      db as unknown as Parameters<typeof refreshEbayPrices>[0],
+      { searchFn, noRetryDelay: true }
+    );
+    expect(result).toMatchObject({ checked: 1, inserted: 1 });
+    expect(result.verificationFailures).toBe(0);
+    expect(result.products[0].verificationError).toBeUndefined();
+    expect(db.tables.products[0].price_verification_status).toBe('verified');
   });
 });

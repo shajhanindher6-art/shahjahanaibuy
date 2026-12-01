@@ -7,11 +7,25 @@ import { appConfig } from '@/lib/config/app';
 import { ContactForm } from './contact-form';
 
 export const metadata: Metadata = {
-  title: 'Contact Us — SmartBuy AI',
+  title: 'Contact Us',
   description:
     'Contact SmartBuy AI: send a message by email about the site, Premium, or a business plan.',
   alternates: {
     canonical: `${appConfig.url}/contact`,
+  },
+  openGraph: {
+    title: 'Contact Us — SmartBuy AI',
+    description:
+      'Contact SmartBuy AI: send a message by email about the site, Premium, or a business plan.',
+    url: `${appConfig.url}/contact`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Contact Us — SmartBuy AI',
+    description:
+      'Contact SmartBuy AI: send a message by email about the site, Premium, or a business plan.',
   },
 };
 

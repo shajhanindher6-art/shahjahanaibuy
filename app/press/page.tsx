@@ -17,6 +17,7 @@
  * the public catalog — and this page — counts 10.
  */
 import type { Metadata } from 'next';
+import Image from 'next/image';
 import Link from 'next/link';
 import { SiteHeader } from '@/components/layout/site-header';
 import { SiteFooter } from '@/components/layout/site-footer';
@@ -25,7 +26,7 @@ import pressCounts from '@/lib/generated/press-counts.json';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Press — SmartBuy AI',
+  title: 'Press',
   description:
     'Press fact sheet for SmartBuy AI: real figures about the catalog, stores, regions, languages, and automated tests.',
   alternates: {
@@ -77,9 +78,9 @@ function buildFacts(latestFreshnessLabel: string | null): Array<[string, string]
   ['Merchant listings', '20'],
   ['Recorded price-history rows', '40'],
   ['Deals listed', '6'],
-  ['Stores in the directory', '80 local stores (plus 4 global fallback stores — Amazon, eBay, AliExpress, Google Shopping — search links only)'],
+  ['Stores in the directory', '80 local stores (plus 5 global fallback stores — Amazon, eBay, AliExpress, DHGate, Google Shopping — search links only)'],
   ['Regions covered', '61 (60 with a local store; South Africa uses the global fallback)'],
-  ['Languages', '20 UI languages (167 interface strings translated; 12 of the 20 are machine-translated — all other content, including product pages and guides, stays English)'],
+  ['Languages', '20 UI languages (168 interface strings translated; 12 of the 20 are machine-translated — all other content, including product pages and guides, stays English)'],
   ['Currencies', '51 (approximate static rates; live FX in the landed-cost calculator)'],
   ['Price refresh schedule', `Every 6 hours (scheduled — but no live refresh happens today: the scheduled run re-reads the site\u2019s own database and fetches no new retailer prices, so recorded prices stay stale until the live refresh work lands${latestFreshnessLabel ? `; last recorded ${latestFreshnessLabel}` : ''})`],
   // Section 12: the seed writes price history relative to the seed
@@ -89,7 +90,15 @@ function buildFacts(latestFreshnessLabel: string | null): Array<[string, string]
   ['Recorded price history span', 'About 30 days (the 30 days before the catalog was seeded)'],
   ['Coupons listed', '2 — SAVE10 and BESTBUY15, both valid until January 29, 2027 (demo / seed data — sample offers from the SmartBuy demo catalog, not live merchant offers)'],
   ['Blog articles', '21 original English guides'],
-  ['Database access policies (RLS)', 'RLS enabled on all tables'],
+  // M9-C2 (Overnight B5, 2026-11-24): this row used to claim
+  // "RLS enabled on all tables" — false by the repo's own evidence.
+  // tests/m31-rls-zero-policy-gate.test.ts + supabase/
+  // RLS_ZERO_POLICY_CLASSIFICATION.md: affiliate_geo_clicks and
+  // country_stores are the ONLY tables without RLS enabled at all
+  // (prepared fix: migration 074, DO NOT APPLY), and 10 tables have
+  // zero policies. Live database state is unverified from here, so
+  // the wording says where the claim comes from.
+  ['Database access policies (RLS)', 'RLS enabled on all tables except affiliate_geo_clicks and country_stores, which have no RLS yet (per the migration files; live database state unverified)'],
   ['Security headers', 'Nonce-based Content Security Policy'],
   // Section 16, item 7: rendered from lib/generated/press-counts.json
   // (written by `npm run generate:press-counts` from a real vitest
@@ -132,8 +141,8 @@ export default async function PressPage() {
           <h1 className="text-3xl font-bold">Press</h1>
           <p className="mt-2 text-muted-foreground">
             Facts, assets, and contact details for journalists, bloggers, and anyone writing
-            about SmartBuy AI. Every number below is a real figure from the live site as of
-            November 2026 — nothing here is rounded up or estimated without a label.
+            about SmartBuy AI. Every number below is a real figure from the live site —
+            nothing here is rounded up or estimated without a label.
           </p>
 
           <h2 className="mt-8 text-xl font-semibold">What SmartBuy AI is</h2>
@@ -172,8 +181,7 @@ export default async function PressPage() {
           </p>
           <div className="mt-4 flex items-end gap-6">
             <figure className="text-center">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/icon-192.png" alt="SmartBuy AI app icon, 192 pixels" width={96} height={96} />
+              <Image src="/icon-192.png" alt="SmartBuy AI app icon, 192 pixels" width={96} height={96} />
               <figcaption className="mt-2 text-xs text-muted-foreground">
                 <a href="/icon-192.png" className="underline">
                   icon-192.png
@@ -181,8 +189,7 @@ export default async function PressPage() {
               </figcaption>
             </figure>
             <figure className="text-center">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/icon-512.png" alt="SmartBuy AI app icon, 512 pixels" width={128} height={128} />
+              <Image src="/icon-512.png" alt="SmartBuy AI app icon, 512 pixels" width={128} height={128} />
               <figcaption className="mt-2 text-xs text-muted-foreground">
                 <a href="/icon-512.png" className="underline">
                   icon-512.png

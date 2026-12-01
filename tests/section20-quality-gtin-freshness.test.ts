@@ -138,13 +138,16 @@ describe('isValidGtin (boolean wrapper)', () => {
 // ---------------------------------------------------------------------------
 
 describe('validateImageUrl', () => {
-  it('accepts http and https URLs and returns the trimmed URL', () => {
+  it('accepts https URLs and returns the trimmed URL', () => {
     expect(validateImageUrl('https://example.com/a.jpg')).toEqual({
       valid: true,
       normalized: 'https://example.com/a.jpg',
       reason: null,
     });
-    expect(validateImageUrl('http://example.com/a.jpg').valid).toBe(true);
+    // Phase 4 (Audit 3): http: is rejected for stored images
+    // (mixed-content / downgrade risk) — https only.
+    expect(validateImageUrl('http://example.com/a.jpg').valid).toBe(false);
+    expect(validateImageUrl('http://example.com/a.jpg').reason).toContain('https');
     expect(validateImageUrl('HTTPS://example.com/a.jpg').valid).toBe(true);
     expect(validateImageUrl('  https://example.com/a.jpg  ').normalized).toBe(
       'https://example.com/a.jpg'
@@ -161,7 +164,7 @@ describe('validateImageUrl', () => {
       const out = validateImageUrl(bad);
       expect(out.valid).toBe(false);
       expect(out.normalized).toBeNull();
-      expect(out.reason).toContain('http(s)');
+      expect(out.reason).toContain('https');
     }
   });
 

@@ -34,7 +34,7 @@ import { requireAdminPage } from '@/lib/admin-page-guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Products — Admin — SmartBuy AI',
+  title: 'Products — Admin',
   description: 'All catalog products: search, filter, edit, and delete. Admin only.',
   robots: {
     index: false,
@@ -73,7 +73,7 @@ export default async function AdminProductsPage({
   // NOTE (W6): the F-P1-62 edit placed this call inside the
   // parameter destructuring, which does not parse; moved here
   // into the body — same call, same intent.
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const service = createSupabaseServiceClient();
 
   if (!service) {
@@ -102,7 +102,7 @@ export default async function AdminProductsPage({
     noGtin: searchParams.noGtin === '1',
     page,
     pageSize: 20,
-  });
+  }, { adminUserId: adminId });
   const { contexts, merchantSourceMissing } = await getProductQualityContexts(
     service,
     result.products.map((p) => p.id)

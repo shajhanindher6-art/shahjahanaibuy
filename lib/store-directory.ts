@@ -10,7 +10,7 @@
  * ~14, Shopee ~7). /stores/us/ebay and /stores/gb/ebay are
  * different stores on different domains.
  *
- * PAGES: 80 local stores + 4 worldwide stores = 84 pages. The
+ * PAGES: 80 local stores + 5 worldwide stores = 85 pages. The
  * worldwide stores live under the pseudo-country `global`
  * (/stores/global/amazon) — they are the getStoresForCountry()
  * fallback, not a real country, and the pages say so.
@@ -20,7 +20,7 @@
  * from lib/stores.ts — never an invented URL pattern, never a
  * claimed price, stock, or deal. Each store page links the 10
  * catalog products + the catalog categories by name (16 links
- * per page today, 1,344 instances across the 84 pages).
+ * per page today, 1,360 instances across the 85 pages).
  */
 
 import {
@@ -37,7 +37,7 @@ export const GLOBAL_COUNTRY_SEGMENT = 'global';
 /** Display name for the worldwide group. */
 export const GLOBAL_COUNTRY_NAME = 'Worldwide';
 
-/** Total store pages: 80 local + 4 worldwide. */
+/** Total store pages: 80 local + 5 worldwide. */
 export const STORE_PAGE_COUNT = LOCAL_STORES.length + GLOBAL_STORES.length;
 
 /**
@@ -57,7 +57,7 @@ function toEntry(store: LocalStore): StorePageEntry {
   return { store, country, path: `/stores/${country}/${store.slug}` };
 }
 
-/** All 84 store pages, in registry order (local first, then worldwide). */
+/** All 85 store pages, in registry order (local first, then worldwide). */
 export function getAllStorePages(): StorePageEntry[] {
   return [
     ...LOCAL_STORES.map(toEntry),

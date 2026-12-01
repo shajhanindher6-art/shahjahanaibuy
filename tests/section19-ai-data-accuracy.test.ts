@@ -42,7 +42,7 @@ type Row = Record<string, unknown>;
 function createStubSupabase(tables: Record<string, Row[]>): AnySupabaseClient {
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select() {
         return builder;
@@ -102,6 +102,13 @@ function createStubSupabase(tables: Record<string, Row[]>): AnySupabaseClient {
       },
       insert() {
         return Promise.resolve({ data: null, error: null });
+      },
+      delete() {
+        // Overnight B1 (M8) — the ranking prune resolves like a
+        // real delete response; the follow-up eq() filters the
+        // per-query copy (harmless here — the phase5 file pins
+        // the actual prune removal).
+        return builder;
       },
       then(
         onFulfilled?: (value: { data: Row[]; error: null; count: number }) => unknown,

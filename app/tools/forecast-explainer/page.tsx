@@ -18,6 +18,7 @@
  */
 
 import { cookies } from 'next/headers';
+import { resolveDetectedLanguage } from '@/lib/i18n-server';
 import { isSupportedLanguage, type Language } from '@/lib/region';
 import { tFor } from '@/lib/i18n';
 import type { Metadata } from 'next';
@@ -49,7 +50,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Forecast Explainer — SmartBuy AI',
+  title: 'Forecast Explainer',
   description:
     'What a price forecast range really means, in plain language — and how often past forecasts were right, with the trial count shown honestly.',
   alternates: {
@@ -99,7 +100,12 @@ function explainRange(
  */
 function toolLanguage(): Language {
   const saved = cookies().get('sb-language')?.value ?? null;
-  return saved && isSupportedLanguage(saved) ? saved : 'en';
+  if (saved && isSupportedLanguage(saved)) return saved;
+  // Phase 5.5 Task C (i18n Option A, first-paint decision A1): no saved
+  // choice — fall back to the server-detected language (geo country,
+  // then Accept-Language) so this page agrees with the root layout
+  // instead of rendering English under a translated header.
+  return resolveDetectedLanguage();
 }
 
 interface ForecastExplainerProps {

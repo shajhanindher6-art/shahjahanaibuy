@@ -41,7 +41,7 @@ export const dynamic = 'force-dynamic';
 // root layout's canonical points at the homepage, so without this
 // the page self-canonicalizes to /).
 export const metadata: Metadata = {
-  title: 'Sustainability — SmartBuy AI',
+  title: 'Sustainability',
   description:
     'Carbon labels, repairability, and refurbished options — every claim sourced, every estimate labeled. No greenwashing.',
   alternates: {

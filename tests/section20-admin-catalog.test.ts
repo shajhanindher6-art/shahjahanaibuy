@@ -87,11 +87,23 @@ function fakeChain(result: FakeResult): AnySupabaseClient {
   return chain as unknown as AnySupabaseClient;
 }
 
+// Task 12 (F6/H-6): every gated admin service re-verifies the
+// caller via `assertAdminServiceAccess`, which reads the
+// `profiles` row (with the `roles` join) for `opts.adminUserId`
+// before touching any table. The fake answers that read with an
+// admin row so success-path tests pass the guard; the per-table
+// handler still decides every other table's result.
+const ADMIN_PROFILE_ROW = {
+  role_id: 'role-admin',
+  roles: { name: 'admin', permissions: ['*'] },
+};
+
 function fakeClient(
   handler: (table: string) => FakeResult
 ): AnySupabaseClient {
   return {
-    from: (table: string) => fakeChain(handler(table)),
+    from: (table: string) =>
+      fakeChain(table === 'profiles' ? ok(ADMIN_PROFILE_ROW) : handler(table)),
   } as unknown as AnySupabaseClient;
 }
 
@@ -215,9 +227,11 @@ describe('isValidGtin', () => {
 });
 
 describe('isValidImageUrl', () => {
-  it('accepts http(s) and rejects data:, javascript:, and relative URLs', () => {
+  it('accepts https and rejects http:, data:, javascript:, and relative URLs', () => {
     expect(isValidImageUrl('https://example.com/a.jpg')).toBe(true);
-    expect(isValidImageUrl('http://example.com/a.jpg')).toBe(true);
+    // Phase 4 (Audit 3): https-only (delegates to the canonical
+    // validator) — http: no longer counts as a valid image.
+    expect(isValidImageUrl('http://example.com/a.jpg')).toBe(false);
     expect(isValidImageUrl('data:image/png;base64,AAAA')).toBe(false);
     expect(isValidImageUrl('javascript:alert(1)')).toBe(false);
     expect(isValidImageUrl('/images/a.jpg')).toBe(false);
@@ -342,7 +356,7 @@ describe('listAdminProducts', () => {
     const client = fakeClient((table) =>
       table === 'products' ? ok([adminRow(), adminRow({ id: 'prod-2', name: 'Galaxy S24 Ultra', slug: 'galaxy-s24-ultra' })], 2) : ok([])
     );
-    const result = await listAdminProducts(client, { page: 1, pageSize: 20 });
+    const result = await listAdminProducts(client, { page: 1, pageSize: 20 }, { adminUserId: 'admin-1' });
     expect(result.total).toBe(2);
     expect(result.products).toHaveLength(2);
     expect(result.products[0]?.status).toBe('published');
@@ -358,7 +372,7 @@ describe('listAdminProducts', () => {
       if (calls === 1) return err('42703', 'column "status" does not exist');
       return ok([adminRow()], 1);
     });
-    const result = await listAdminProducts(client, {});
+    const result = await listAdminProducts(client, {}, { adminUserId: 'admin-1' });
     expect(result.columnsMissing).toBe(true);
     expect(result.products).toHaveLength(1);
     // Legacy rows predate 045: they read as published / unverified.
@@ -380,8 +394,8 @@ describe('validateAdminProductPatch', () => {
   });
 
   it('rejects data: and javascript: image URLs, accepts https:', () => {
-    expect(validateAdminProductPatch({ image_url: 'data:image/png;base64,AAAA' }).error).toContain('http(s)');
-    expect(validateAdminProductPatch({ image_url: 'javascript:alert(1)' }).error).toContain('http(s)');
+    expect(validateAdminProductPatch({ image_url: 'data:image/png;base64,AAAA' }).error).toContain('https');
+    expect(validateAdminProductPatch({ image_url: 'javascript:alert(1)' }).error).toContain('https');
     expect(validateAdminProductPatch({ image_url: 'https://example.com/a.jpg' }).error).toBeUndefined();
     expect(validateAdminProductPatch({ image_url: null }).error).toBeUndefined();
   });
@@ -399,21 +413,21 @@ describe('updateAdminProduct', () => {
     const client = fakeClient((table) =>
       table === 'products' ? ok(adminRow({ name: 'Renamed' })) : ok([])
     );
-    const result = await updateAdminProduct(client, 'prod-1', { name: 'Renamed' });
+    const result = await updateAdminProduct(client, 'prod-1', { name: 'Renamed' }, { adminUserId: 'admin-1' });
     expect(result.product?.name).toBe('Renamed');
     expect(result.error).toBeUndefined();
   });
 
   it('reports a plain migration-045 error when a status edit hits a missing column', async () => {
     const client = fakeClient(() => err('42703', 'column "status" does not exist'));
-    const result = await updateAdminProduct(client, 'prod-1', { status: 'rejected' });
+    const result = await updateAdminProduct(client, 'prod-1', { status: 'rejected' }, { adminUserId: 'admin-1' });
     expect(result.product).toBeNull();
     expect(result.error).toContain('migration 045');
   });
 
   it('reports not found when the update matches no row', async () => {
     const client = fakeClient(() => ok(null));
-    const result = await updateAdminProduct(client, 'prod-missing', { name: 'X' });
+    const result = await updateAdminProduct(client, 'prod-missing', { name: 'X' }, { adminUserId: 'admin-1' });
     expect(result.product).toBeNull();
     expect(result.error).toBe('Product not found.');
   });
@@ -422,12 +436,12 @@ describe('updateAdminProduct', () => {
 describe('deleteAdminProduct', () => {
   it('soft-deletes (ok) when a row matches', async () => {
     const client = fakeClient(() => ok({ id: 'prod-1' }));
-    expect(await deleteAdminProduct(client, 'prod-1')).toEqual({ ok: true });
+    expect(await deleteAdminProduct(client, 'prod-1', { adminUserId: 'admin-1' })).toEqual({ ok: true });
   });
 
   it('reports not found when no row matches', async () => {
     const client = fakeClient(() => ok(null));
-    const result = await deleteAdminProduct(client, 'prod-missing');
+    const result = await deleteAdminProduct(client, 'prod-missing', { adminUserId: 'admin-1' });
     expect(result.ok).toBe(false);
     expect(result.error).toBe('Product not found.');
   });
@@ -446,7 +460,7 @@ describe('listDuplicateCandidates (deduplication service)', () => {
       { id: 'd', name: 'Gadget', slug: 'gadget-2', brand: 'Beta', gtin: null },
     ];
     const client = fakeClient((table) => (table === 'products' ? ok(rows) : ok([])));
-    const result = await listDuplicateCandidates(client, 50);
+    const result = await listDuplicateCandidates(client, 50, { adminUserId: 'admin-1' });
     // findDuplicateCandidates (services/pipeline/deduplication.ts)
     // is a pure sweep over the product list — the service path runs.
     expect(result.source).toBe('deduplication-service');
@@ -462,7 +476,7 @@ describe('listDuplicateCandidates (deduplication service)', () => {
       { id: 'b', name: 'MacBook Air 13', slug: 'macbook-air-13', brand: 'Apple', gtin: null },
     ];
     const client = fakeClient((table) => (table === 'products' ? ok(rows) : ok([])));
-    const result = await listDuplicateCandidates(client, 50);
+    const result = await listDuplicateCandidates(client, 50, { adminUserId: 'admin-1' });
     expect(result.source).toBe('deduplication-service');
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]?.matchedBy).toBe('name-brand-fuzzy');
@@ -475,7 +489,7 @@ describe('listDuplicateCandidates (deduplication service)', () => {
       { id: 'b', name: 'Gadget', slug: 'gadget', brand: 'Beta', gtin: null },
     ];
     const client = fakeClient((table) => (table === 'products' ? ok(rows) : ok([])));
-    const result = await listDuplicateCandidates(client, 50);
+    const result = await listDuplicateCandidates(client, 50, { adminUserId: 'admin-1' });
     expect(result.source).toBe('deduplication-service');
     expect(result.candidates).toEqual([]);
   });
@@ -508,7 +522,7 @@ describe('listProductsMissingSpecs', () => {
       if (table === 'product_attributes') return ok([{ product_id: 'p1' }]);
       return ok([]);
     });
-    const result = await listProductsMissingSpecs(client, 50);
+    const result = await listProductsMissingSpecs(client, 50, { adminUserId: 'admin-1' });
     expect(result.checked).toBe(2);
     expect(result.products.map((p) => p.id)).toEqual(['p2']);
   });
@@ -527,7 +541,7 @@ describe('listProductImageStatus', () => {
       if (table === 'product_images') return ok([{ product_id: 'p1' }]);
       return ok([]);
     });
-    const result = await listProductImageStatus(client, 50);
+    const result = await listProductImageStatus(client, 50, {}, { adminUserId: 'admin-1' });
     expect(result.rows.map((r) => r.status)).toEqual(['ok', 'missing-image', 'invalid-image-url']);
     expect(result.rows[0]?.imageCount).toBe(1);
   });
@@ -544,7 +558,7 @@ describe('getAdminProductPriceHistory', () => {
       if (table === 'retailers') return ok([{ id: 'r1', slug: 'amazon' }]);
       return ok([]);
     });
-    const result = await getAdminProductPriceHistory(client, 'p1', 20);
+    const result = await getAdminProductPriceHistory(client, 'p1', 20, { adminUserId: 'admin-1' });
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]?.retailerSlug).toBe('amazon');
     expect(result.rows[0]?.price).toBe(999);
@@ -568,7 +582,7 @@ describe('listProductsPriceHistorySummary', () => {
       }
       return ok([]);
     });
-    const result = await listProductsPriceHistorySummary(client, 50);
+    const result = await listProductsPriceHistorySummary(client, 50, { adminUserId: 'admin-1' });
     expect(result.rows).toHaveLength(2);
     expect(result.rows.find((r) => r.productId === 'p1')?.pointCount).toBe(2);
     const p2 = result.rows.find((r) => r.productId === 'p2');
@@ -634,7 +648,7 @@ describe('getAdminDataQualitySummary', () => {
       if (table === 'product_images') return ok([{ product_id: 'p1' }]);
       return ok([]);
     });
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.productsTotal).toBe(2);
     expect(summary.verification.verified).toBe(1);
     expect(summary.verification.unverified).toBe(1);
@@ -668,7 +682,7 @@ describe('getAdminDataQualitySummary', () => {
       }
       return ok([]);
     });
-    const summary = await getAdminDataQualitySummary(client);
+    const summary = await getAdminDataQualitySummary(client, { adminUserId: 'admin-1' });
     expect(summary.columnsMissing).toBe(true);
     expect(summary.verification.unknown).toBe(1);
     expect(summary.productsTotal).toBe(1);

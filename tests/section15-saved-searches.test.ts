@@ -11,6 +11,7 @@
  * in-memory saved_searches table); no DB, no network.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
@@ -159,8 +160,7 @@ function makeFakeClient() {
       };
       return chain;
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 vi.mock('@/lib/supabase/server', () => ({

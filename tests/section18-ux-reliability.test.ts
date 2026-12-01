@@ -108,11 +108,17 @@ describe('item 59 — OAuth error mapping', () => {
     expect(mapOAuthError(null, null).message).toContain('Google sign-in did not work');
   });
 
-  it('the callback page renders the mapped message, not errorDescription', () => {
-    const page = src('app/auth/callback/page.tsx');
-    expect(page).toContain('mapOAuthError');
-    expect(page).toContain('oauthErrorMessage');
-    expect(page).not.toMatch(/\{errorDescription \|\|/);
+  it('the OAuth error UI is gone with the callback page: failures go to /sign-in?error=oauth', () => {
+    // Repair Agent C (D6): app/auth/callback/page.tsx was deleted
+    // (page + route cannot share a segment). OAuth failures are
+    // now handled entirely by the server route — no client page
+    // renders the mapped error, and no raw provider text leaks.
+    expect(existsSync(join(process.cwd(), 'app/auth/callback/page.tsx'))).toBe(false);
+    const route = src('app/auth/callback/route.ts');
+    expect(route).toContain('/sign-in?error=oauth');
+    const recovery = src('app/auth/recovery/page.tsx');
+    expect(recovery).not.toContain('mapOAuthError');
+    expect(recovery).not.toMatch(/\{errorDescription/);
   });
 });
 

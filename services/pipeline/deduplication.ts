@@ -144,42 +144,75 @@ export const NAME_BRAND_FUZZY_THRESHOLD = 0.75;
  */
 export const GTIN_MATCH_CONFIDENCE = 0.9;
 
+/**
+ * Phase 3 (G8) — `opts.excludeProductId` lets a caller check an
+ * EXISTING product against the rest of the catalog (visual-search
+ * backfill): the product's own row must not count as its own
+ * duplicate, or the check could never find a real twin. Every leg
+ * skips the excluded id and falls through to the next leg.
+ * Callers that omit the option (pipeline ingestion, admin intake)
+ * get the exact previous behavior.
+ */
 export async function findDuplicate(
   supabase: AnySupabaseClient,
-  normalized: NormalizedProduct
+  normalized: NormalizedProduct,
+  opts?: { excludeProductId?: string }
 ): Promise<DeduplicationResult> {
+  const excludeProductId = opts?.excludeProductId ?? null;
   if (normalized.gtin) {
+    // Phase 4 (security, M2): the old `.maybeSingle()` errored
+    // (PGRST116) when TWO rows shared the GTIN — and the error
+    // was discarded, so the leg silently reported "no match" for
+    // exactly the duplicate it exists to catch. `.limit(2)`
+    // never errors on multiplicity: any row other than the
+    // excluded self is a match.
     const { data } = await supabase
       .from('products')
       .select('id')
       .eq('gtin', normalized.gtin)
-      .maybeSingle();
+      // Phase 4 (security, L5): soft-deleted rows are not
+      // duplicates — a deleted twin must not block re-ingest of
+      // a legitimately removed product.
+      .is('deleted_at', null)
+      .limit(2);
 
-    if (data?.id) {
-      logger.debug('Deduplication: GTIN match', { gtin: normalized.gtin, id: data.id });
+    const match = (data ?? []).find(
+      (row) => (row as { id?: unknown }).id && (row as { id: string }).id !== excludeProductId
+    ) as { id: string } | undefined;
+    if (match?.id) {
+      logger.debug('Deduplication: GTIN match', { gtin: normalized.gtin, id: match.id });
       // FINAL 100% (F-P1-45/F-P1-46): a model conflict vetoes
       // even an exact GTIN leg — the GTIN may be mistyped or
       // reused across a variant family.
-      const existingModel = await loadExistingModelNumber(supabase, data.id);
+      const existingModel = await loadExistingModelNumber(supabase, match.id);
       return withReviewGate(
-        { existingProductId: data.id, isDuplicate: true, matchedBy: 'gtin', confidence: GTIN_MATCH_CONFIDENCE },
+        { existingProductId: match.id, isDuplicate: true, matchedBy: 'gtin', confidence: GTIN_MATCH_CONFIDENCE },
         normalized.modelNumber ?? null,
         existingModel
       );
     }
   }
 
-  const { data } = await supabase
+  // Phase 4 (security, M2): same `.maybeSingle()` → `.limit(2)`
+  // fix as the GTIN leg above — two rows sharing a slug must
+  // report a match, never a discarded PGRST116.
+  const { data: slugRows } = await supabase
     .from('products')
     .select('id')
     .eq('slug', normalized.slug)
-    .maybeSingle();
+    // Phase 4 (security, L5): ignore soft-deleted rows (see the
+    // GTIN leg above).
+    .is('deleted_at', null)
+    .limit(2);
 
-  if (data?.id) {
-    logger.debug('Deduplication: slug match', { slug: normalized.slug, id: data.id });
-    const existingModel = await loadExistingModelNumber(supabase, data.id);
+  const slugMatch = (slugRows ?? []).find(
+    (row) => (row as { id?: unknown }).id && (row as { id: string }).id !== excludeProductId
+  ) as { id: string } | undefined;
+  if (slugMatch?.id) {
+    logger.debug('Deduplication: slug match', { slug: normalized.slug, id: slugMatch.id });
+    const existingModel = await loadExistingModelNumber(supabase, slugMatch.id);
     return withReviewGate(
-      { existingProductId: data.id, isDuplicate: true, matchedBy: 'slug', confidence: 1 },
+      { existingProductId: slugMatch.id, isDuplicate: true, matchedBy: 'slug', confidence: 1 },
       normalized.modelNumber ?? null,
       existingModel
     );
@@ -202,6 +235,16 @@ export async function findDuplicate(
           .from('products')
           .select('id, name, brand, model_number')
           .ilike('brand', normalized.brand)
+          // Phase 4 (security, L5): ignore soft-deleted rows.
+          .is('deleted_at', null)
+          // Phase 4 (security, M2): deterministic order — the
+          // 50-row cap below scans the first 50 same-brand rows
+          // by name, so which rows are scanned does not depend on
+          // storage order. The cap is a guard, not a guarantee: a
+          // brand with >50 rows can hide a duplicate past position
+          // 50; the retroactive sweep (findDuplicateCandidates,
+          // no cap) is the backstop for that case.
+          .order('name', { ascending: true })
           .limit(50);
         const first = (await modelQuery) as unknown as {
           data: Array<{ id: string; name: string; brand: string; model_number?: string | null }> | null;
@@ -228,6 +271,8 @@ export async function findDuplicate(
           };
         }
         for (const row of modelRows ?? []) {
+          // Phase 3 (G8): the excluded product is never its own match.
+          if (excludeProductId && row.id === excludeProductId) continue;
           if (normalizeBrand(row.brand ?? '') !== wantedBrandKey) continue;
           if (normalizeModel(row.model_number ?? null) === wantedModel) {
             logger.debug('Deduplication: model+brand match (held for review)', {
@@ -276,6 +321,11 @@ export async function findDuplicate(
         .from('products')
         .select('id, name, brand')
         .ilike('brand', normalized.brand)
+        // Phase 4 (security, L5): ignore soft-deleted rows.
+        .is('deleted_at', null)
+        // Phase 4 (security, M2): deterministic order, same
+        // 50-row cap note as the model leg above.
+        .order('name', { ascending: true })
         .limit(50);
       if (error) {
         logger.warn('Deduplication: name/brand check failed, failing closed', {
@@ -294,6 +344,8 @@ export async function findDuplicate(
         const wantedBrand = normalizeDedupeText(normalized.brand);
         let best: { id: string; similarity: number } | null = null;
         for (const row of brandRows as Array<{ id: string; name: string; brand: string }>) {
+          // Phase 3 (G8): the excluded product is never its own match.
+          if (excludeProductId && row.id === excludeProductId) continue;
           if (normalizeDedupeText(row.brand ?? '') !== wantedBrand) continue;
           const similarity = nameTokenSimilarity(row.name ?? '', wantedName);
           if (!best || similarity > best.similarity) best = { id: row.id, similarity };

@@ -27,7 +27,7 @@ import { NextRequest } from 'next/server';
 // ---------- Shared fakes ----------
 
 const fakeSession = vi.hoisted(() => ({
-  user: null as { id: string; email?: string } | null,
+  user: null as { id: string; email?: string; email_confirmed_at?: string | null } | null,
 }));
 
 const fakeStripe = vi.hoisted(() => ({
@@ -125,7 +125,7 @@ function expectGeneric400(body: ErrorBody) {
 describe('POST /api/v1/admin/intake — bad input → 400', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    fakeSession.user = { id: 'admin-1' };
+    fakeSession.user = { id: 'admin-1', email_confirmed_at: '2026-11-27T00:00:00.000Z' };
   });
 
   it('rejects a non-object JSON body (array) with 400', async () => {
@@ -181,7 +181,7 @@ describe('POST /api/v1/admin/intake — bad input → 400', () => {
 describe('POST /api/v1/subscriptions/checkout — bad input → 400', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test' };
+    fakeSession.user = { id: 'test-user-1', email: 'buyer@example.test', email_confirmed_at: '2026-11-27T00:00:00.000Z' };
     fakeStripe.configured = true;
     fakeStripe.liveBlocked = false;
     fakeStripe.createCheckoutSession.mockResolvedValue({
@@ -228,7 +228,7 @@ describe('POST /api/v1/subscriptions/checkout — bad input → 400', () => {
 describe('POST /api/v1/wishlists — bad input → 400', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    fakeSession.user = { id: 'test-user-1' };
+    fakeSession.user = { id: 'test-user-1', email_confirmed_at: '2026-11-27T00:00:00.000Z' };
     fakeWishlists.createWishlist.mockResolvedValue({
       id: 'wl-1',
       name: 'Test list',

@@ -5,6 +5,7 @@
 export type ApiErrorCode =
   | 'BAD_REQUEST'
   | 'UNAUTHORIZED'
+  | 'EMAIL_NOT_CONFIRMED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'

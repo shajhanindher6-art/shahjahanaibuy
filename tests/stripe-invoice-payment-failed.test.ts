@@ -18,6 +18,7 @@
  * under both.
  */
 import { describe, expect, it, vi } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,8 +177,7 @@ describe('handleInvoicePaymentFailed — direct unit tests', () => {
     // from the Stripe sync step (covered by the dispatch tests).
     const { subscription: _sub, ...invoice } = FAILED_INVOICE;
     await handleInvoicePaymentFailed(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       invoice
     );
     expect(client.subsByCustomer.get('cus_123')).toMatchObject({
@@ -198,8 +198,7 @@ describe('handleInvoicePaymentFailed — direct unit tests', () => {
     const client = makeFakeClient({ subs: [activePremiumRow()] });
     const { customer: _c, ...invoice } = FAILED_INVOICE;
     await handleInvoicePaymentFailed(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       invoice
     );
     expect(client.updates).toHaveLength(0);
@@ -211,8 +210,7 @@ describe('handleInvoicePaymentFailed — direct unit tests', () => {
     const client = makeFakeClient({ subs: [] });
     const { subscription: _sub, ...invoice } = FAILED_INVOICE;
     await handleInvoicePaymentFailed(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       invoice
     );
     expect(client.updates).toHaveLength(0);
@@ -227,8 +225,7 @@ describe('handleInvoicePaymentFailed — direct unit tests', () => {
     const { subscription: _sub, ...invoice } = FAILED_INVOICE;
     await expect(
       handleInvoicePaymentFailed(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client as any,
+        client as unknown as AnySupabaseClient,
         invoice
       )
     ).resolves.toBeUndefined();
@@ -242,8 +239,7 @@ describe('handleInvoicePaymentFailed — direct unit tests', () => {
     const { subscription: _sub, ...invoice } = FAILED_INVOICE;
     await expect(
       handleInvoicePaymentFailed(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client as any,
+        client as unknown as AnySupabaseClient,
         invoice
       )
     ).resolves.toBeUndefined();
@@ -255,8 +251,7 @@ describe('processWebhookEvent dispatches invoice.payment_failed', () => {
   it('handles the ROUTE shape (data IS the invoice object) end to end', async () => {
     const client = makeFakeClient({ subs: [activePremiumRow()] });
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       { id: 'evt_failed_1', type: 'invoice.payment_failed', data: { ...FAILED_INVOICE } }
     );
     expect(client.webhookInserts).toHaveLength(1);
@@ -277,8 +272,7 @@ describe('processWebhookEvent dispatches invoice.payment_failed', () => {
   it('handles the { object: invoice } shape too', async () => {
     const client = makeFakeClient({ subs: [activePremiumRow()] });
     await processWebhookEvent(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      client as any,
+      client as unknown as AnySupabaseClient,
       {
         id: 'evt_failed_2',
         type: 'invoice.payment_failed',

@@ -133,7 +133,15 @@ interface UpdateCall {
  */
 function countingClient(
   dueRows: Array<{ id: string }>,
-  opts: { updateError?: { code?: string; message?: string } | null } = {}
+  opts: {
+    updateError?: { code?: string; message?: string } | null;
+    // Phase 3 (G10 + gate wiring): per-table rows for the reads
+    // the verification gate issues (products / merchant_products /
+    // merchants / currencies). When absent, every select resolves
+    // `dueRows` — the historical behaviour the zero-write pins
+    // rely on.
+    rowsByTable?: Record<string, Array<Record<string, unknown>>>;
+  } = {}
 ) {
   const calls = { from: [] as string[], updates: [] as UpdateCall[] };
   const updateError = opts.updateError ?? null;
@@ -156,7 +164,11 @@ function countingClient(
   };
   chain.then = (resolve: (value: unknown) => void) => {
     if (mode === 'update') resolve({ data: null, error: updateError });
-    else resolve({ data: dueRows, error: null });
+    else
+      resolve({
+        data: opts.rowsByTable?.[currentTable] ?? dueRows,
+        error: null,
+      });
   };
   const client = {
     from: (table: string) => {
@@ -225,6 +237,8 @@ describe('no provider configured — the refresh fetches nothing (K10a)', () => 
       refreshed: 0,
       failed: 0,
       errors: [] as string[],
+      verificationFailures: 0,
+      verificationErrors: [] as string[],
     };
     // No isFailed predicate — by design (route header): a skip is
     // not a failure. The outcome status is 'ok' but the RESULT
@@ -328,25 +342,71 @@ describe('provider errors / empty results — likewise no successful refresh (K1
 describe('control: a genuine success DOES stamp — so the zero-write pins above are meaningful', () => {
   it('a validated provider save refreshes the product and moves the freshness + verification stamps', async () => {
     mockRegistry.available = [{ key: 'csv' }];
-    mockProcessor.fn.mockResolvedValue({ success: true, processed: 1 });
+    // Phase 3 (G10): a genuine success carries the actual fetch
+    // time on the JobResult — the verification stamp is that
+    // time, never the processing time. The gate reads below give
+    // the 9-point gate everything its required legs need: a
+    // named/branded product, a fresh eBay listing with a valid
+    // SKU + URL + USD price, and the currency row. Image / GTIN /
+    // model are absent on purpose — they are warning-only legs,
+    // so the stamp must still land.
+    const fetchedAt = new Date().toISOString();
+    mockProcessor.fn.mockResolvedValue({
+      success: true,
+      processed: 1,
+      fetchedAt,
+    });
     const { refreshPricesViaPipeline } = await import(
       '@/services/pipeline-refresh'
     );
-    const { client, calls } = countingClient([{ id: 'p-1' }]);
+    const { client, calls } = countingClient([{ id: 'p-1' }], {
+      rowsByTable: {
+        products: [
+          {
+            id: 'p-1',
+            name: 'MacBook Air 13',
+            brand: 'Apple',
+            gtin: null,
+            model_number: null,
+            image_url: null,
+          },
+        ],
+        merchant_products: [
+          {
+            merchant_id: 'm-ebay',
+            merchant_sku: 'EBAY-1',
+            price: 999,
+            currency_id: 'cur-usd',
+            url: 'https://www.ebay.com/itm/123',
+            updated_at: fetchedAt,
+            // Phase 4 (security, H1/H2): the gate reads the last
+            // FETCH time and the row's own recorded price source —
+            // the pipeline G2 writer records 'merchant-feed'.
+            last_synced_at: fetchedAt,
+            price_source: 'merchant-feed',
+            deleted_at: null,
+          },
+        ],
+        merchants: [{ slug: 'ebay' }],
+        currencies: [{ code: 'USD' }],
+      },
+    });
     const result = await refreshPricesViaPipeline(client);
 
     expect(result.refreshed).toBe(1);
     expect(result.failed).toBe(0);
-    // Exactly TWO products writes: markProductRefreshed
+    // Exactly THREE writes: markProductRefreshed
     // (data_freshness / next_refresh_at) AND the FINAL-100%
     // (F-P0-02) rollup markProductVerified (price_verification_
     // status 'verified' + price_verified_at) — the same live check
-    // that moves freshness also re-verifies the products row.
+    // that moves freshness also re-verifies the products row —
+    // AND the Phase 4 (H5) merchant-row re-stamp, so the row the
+    // public read path surfaces agrees with the rollup.
     // The wrapper itself never writes last_successful_update —
     // that stamp lives inside the real `price.refresh` processor
     // (lib/workers/processors.ts:525), which is mocked here, so it
     // cannot appear on this path.
-    expect(calls.updates).toHaveLength(2);
+    expect(calls.updates).toHaveLength(3);
     expect(calls.updates[0].table).toBe('products');
     expect(calls.updates[0].payload).toHaveProperty('data_freshness');
     expect(calls.updates[0].payload).not.toHaveProperty(
@@ -357,6 +417,14 @@ describe('control: a genuine success DOES stamp — so the zero-write pins above
       price_verification_status: 'verified',
     });
     expect(calls.updates[1].payload).toHaveProperty('price_verified_at');
+    expect(calls.updates[2].table).toBe('merchant_products');
+    expect(calls.updates[2].payload).toMatchObject({
+      price_verification_status: 'verified',
+    });
+    expect(calls.updates[2].payload.price_verified_at).toBe(fetchedAt);
+    // Phase 3 (G10): the verification stamp is the FETCH time
+    // the processor reported — not "now".
+    expect(calls.updates[1].payload.price_verified_at).toBe(fetchedAt);
     expect(calls.updates[1].payload).not.toHaveProperty(
       LAST_SUCCESSFUL_UPDATE_COLUMN
     );

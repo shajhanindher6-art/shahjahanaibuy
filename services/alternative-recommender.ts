@@ -34,7 +34,13 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
-import { getMerchantProducts } from '@/services/commerce';
+import {
+  getLowestMerchantPrices,
+  type CheapestPriceInCurrency,
+} from '@/services/products';
+import {
+  lowestEstimatedUsd,
+} from '@/lib/cheapest-price';
 import { embedText, isVectorSearchConfigured, productEmbeddingText } from '@/services/visual-search';
 import { logger } from '@/lib/config/logger';
 
@@ -57,8 +63,17 @@ export interface BudgetAlternativeCandidate {
   brand: string | null;
   /** Real cosine similarity from the RPC, rounded to 3 decimals. */
   similarity: number;
-  /** Real lowest recorded merchant price, or null when unpriced. */
-  lowestPriceUsd: number | null;
+  /**
+   * H-06 Task 2 — FX-estimated USD comparison ("≈", the minimum
+   * `estimatedUsd` across the product's per-currency cheapest
+   * entries), or null when no estimate exists (suppressed / no
+   * in-stock listing). The budget check compares THIS, never raw
+   * prices across currencies. The per-currency original prices
+   * ride in `cheapestByCurrency` for honest rendering.
+   */
+  priceEstimateUsd: number | null;
+  /** Cheapest in-stock listing per original currency (may be empty). */
+  cheapestByCurrency: CheapestPriceInCurrency[];
 }
 
 export interface BudgetAlternative {
@@ -67,7 +82,10 @@ export interface BudgetAlternative {
   name: string;
   brand: string | null;
   similarity: number;
-  lowestPriceUsd: number;
+  /** FX-estimated USD comparison ("≈") — render with "≈" + provenance. */
+  priceEstimateUsd: number;
+  /** Cheapest in-stock listing per original currency. */
+  cheapestByCurrency: CheapestPriceInCurrency[];
 }
 
 export type BudgetAlternativeReason =
@@ -83,8 +101,12 @@ export interface BudgetAlternativeResult {
   alternative: BudgetAlternative | null;
   reason: BudgetAlternativeReason;
   sourceProductId: string;
-  /** Real lowest recorded price of the source product, when known. */
-  sourceLowestPriceUsd: number | null;
+  /**
+   * H-06 Task 2 — FX-estimated USD comparison ("≈") for the source
+   * product, when an estimate exists. The within-budget gate
+   * compares THIS against the USD budget, never a raw price.
+   */
+  sourcePriceEstimateUsd: number | null;
   budgetUsd: number;
   /** Human-readable note for the route to surface (never invented). */
   note: string | null;
@@ -96,7 +118,10 @@ export interface VectorRecommendation {
   name: string;
   brand: string | null;
   similarity: number;
-  lowestPriceUsd: number;
+  /** FX-estimated USD comparison ("≈") — render with "≈" + provenance. */
+  priceEstimateUsd: number;
+  /** Cheapest in-stock listing per original currency. */
+  cheapestByCurrency: CheapestPriceInCurrency[];
   basedOnProductId: string;
   basedOnProductName: string;
 }
@@ -115,20 +140,21 @@ export function selectBudgetAlternative(
     .filter(
       (c) =>
         c.similarity >= BUDGET_ALTERNATIVE_MIN_SIMILARITY &&
-        c.lowestPriceUsd !== null &&
-        Number.isFinite(c.lowestPriceUsd) &&
-        c.lowestPriceUsd <= budgetUsd
+        c.priceEstimateUsd !== null &&
+        Number.isFinite(c.priceEstimateUsd) &&
+        c.priceEstimateUsd <= budgetUsd
     )
     .sort((a, b) => b.similarity - a.similarity);
   const best = within[0];
-  if (!best || best.lowestPriceUsd === null) return null;
+  if (!best || best.priceEstimateUsd === null) return null;
   return {
     id: best.id,
     slug: best.slug,
     name: best.name,
     brand: best.brand,
     similarity: Math.round(best.similarity * 1000) / 1000,
-    lowestPriceUsd: best.lowestPriceUsd,
+    priceEstimateUsd: best.priceEstimateUsd,
+    cheapestByCurrency: best.cheapestByCurrency,
   };
 }
 
@@ -151,7 +177,7 @@ export function selectVectorRecommendations(
   for (const c of candidates) {
     if (excludeIds.has(c.id)) continue;
     if (c.similarity < minSimilarity) continue;
-    if (c.lowestPriceUsd === null || !Number.isFinite(c.lowestPriceUsd)) continue;
+    if (c.priceEstimateUsd === null || !Number.isFinite(c.priceEstimateUsd)) continue;
     const existing = bestById.get(c.id);
     const rec: VectorRecommendation = {
       id: c.id,
@@ -159,7 +185,8 @@ export function selectVectorRecommendations(
       name: c.name,
       brand: c.brand,
       similarity: Math.round(c.similarity * 1000) / 1000,
-      lowestPriceUsd: c.lowestPriceUsd,
+      priceEstimateUsd: c.priceEstimateUsd,
+      cheapestByCurrency: c.cheapestByCurrency,
       basedOnProductId: c.basedOnProductId,
       basedOnProductName: c.basedOnProductName,
     };
@@ -180,19 +207,32 @@ function isMissingTableError(error: { code?: string; message?: string } | null):
   return error.code === '42P01' || error.code === 'PGRST205';
 }
 
+/**
+ * H-06 Task 2 — the product's per-currency cheapest prices plus
+ * its FX-estimated USD comparison ("≈"), from
+ * getLowestMerchantPrices (NOT the raw first merchant listing:
+ * that was a cross-currency price with no recorded currency).
+ * A lookup failure degrades to an empty list + null estimate —
+ * never an invented price.
+ */
 async function lowestPrice(
   service: AnySupabaseClient,
   productId: string
-): Promise<number | null> {
+): Promise<{
+  priceEstimateUsd: number | null;
+  cheapestByCurrency: CheapestPriceInCurrency[];
+}> {
   try {
-    const listings = await getMerchantProducts(service, productId);
-    if (listings.length > 0 && Number.isFinite(listings[0].price)) {
-      return listings[0].price;
-    }
+    const lowest = await getLowestMerchantPrices(service, [productId]);
+    const entry = lowest.get(productId);
+    return {
+      priceEstimateUsd: lowestEstimatedUsd(entry),
+      cheapestByCurrency: entry?.cheapestByCurrency ?? [],
+    };
   } catch {
     // Price lookup failure degrades to null — never an invented price.
   }
-  return null;
+  return { priceEstimateUsd: null, cheapestByCurrency: [] };
 }
 
 interface SourceProduct {
@@ -242,7 +282,7 @@ export async function findBudgetAlternative(
   const base = {
     sourceProductId,
     budgetUsd,
-    sourceLowestPriceUsd: null as number | null,
+    sourcePriceEstimateUsd: null as number | null,
   };
   if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) {
     return { ...base, alternative: null, reason: 'error', note: 'Budget must be a positive number.' };
@@ -262,10 +302,10 @@ export async function findBudgetAlternative(
   }
 
   const sourcePrice = await lowestPrice(service, source.id);
-  if (sourcePrice !== null && sourcePrice <= budgetUsd) {
+  if (sourcePrice.priceEstimateUsd !== null && sourcePrice.priceEstimateUsd <= budgetUsd) {
     return {
       ...base,
-      sourceLowestPriceUsd: sourcePrice,
+      sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd,
       alternative: null,
       reason: 'within-budget',
       note: 'This product is already within your budget — no alternative needed.',
@@ -277,7 +317,7 @@ export async function findBudgetAlternative(
   );
   if (!embedded.ok) {
     logger.warn('alternative-recommender: embedding failed', { error: embedded.error });
-    return { ...base, sourceLowestPriceUsd: sourcePrice, alternative: null, reason: 'error', note: embedded.error };
+    return { ...base, sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd, alternative: null, reason: 'error', note: embedded.error };
   }
 
   const { data: rpcData, error: rpcError } = await service.rpc('match_products', {
@@ -288,14 +328,14 @@ export async function findBudgetAlternative(
     if (isMissingTableError(rpcError)) {
       return {
         ...base,
-        sourceLowestPriceUsd: sourcePrice,
+        sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd,
         alternative: null,
         reason: 'embeddings-empty',
         note: 'Product embeddings are not set up yet. An admin needs to run the backfill once (see docs/visual-search.md).',
       };
     }
     logger.error('alternative-recommender: match_products failed', { error: rpcError.message });
-    return { ...base, sourceLowestPriceUsd: sourcePrice, alternative: null, reason: 'error', note: 'Alternative search failed.' };
+    return { ...base, sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd, alternative: null, reason: 'error', note: 'Alternative search failed.' };
   }
 
   const matches = (Array.isArray(rpcData) ? rpcData : []) as RpcMatch[];
@@ -303,7 +343,7 @@ export async function findBudgetAlternative(
   if (others.length === 0) {
     return {
       ...base,
-      sourceLowestPriceUsd: sourcePrice,
+      sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd,
       alternative: null,
       reason: 'embeddings-empty',
       note: 'No product embeddings yet — an admin needs to run the backfill once (see docs/visual-search.md).',
@@ -318,7 +358,7 @@ export async function findBudgetAlternative(
     .is('deleted_at', null);
   if (productsError) {
     logger.error('alternative-recommender: product lookup failed', { error: productsError.message });
-    return { ...base, sourceLowestPriceUsd: sourcePrice, alternative: null, reason: 'error', note: 'Alternative search failed.' };
+    return { ...base, sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd, alternative: null, reason: 'error', note: 'Alternative search failed.' };
   }
   const byId = new Map(
     ((products ?? []) as Array<{ id: string; slug: string; name: string; brand: string | null }>).map((p) => [
@@ -331,19 +371,21 @@ export async function findBudgetAlternative(
   for (const match of others) {
     const product = byId.get(match.product_id);
     if (!product) continue; // embedding for a deleted product: skip, never invent
+    const candidatePrice = await lowestPrice(service, product.id);
     candidates.push({
       id: product.id,
       slug: product.slug,
       name: product.name,
       brand: product.brand,
       similarity: match.similarity,
-      lowestPriceUsd: await lowestPrice(service, product.id),
+      priceEstimateUsd: candidatePrice.priceEstimateUsd,
+      cheapestByCurrency: candidatePrice.cheapestByCurrency,
     });
   }
   if (candidates.length === 0) {
     return {
       ...base,
-      sourceLowestPriceUsd: sourcePrice,
+      sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd,
       alternative: null,
       reason: 'embeddings-empty',
       note: 'No product embeddings yet — an admin needs to run the backfill once (see docs/visual-search.md).',
@@ -353,7 +395,7 @@ export async function findBudgetAlternative(
   const alternative = selectBudgetAlternative(candidates, budgetUsd);
   return {
     ...base,
-    sourceLowestPriceUsd: sourcePrice,
+    sourcePriceEstimateUsd: sourcePrice.priceEstimateUsd,
     alternative,
     reason: alternative ? 'ok' : 'none-within-budget',
     note: alternative

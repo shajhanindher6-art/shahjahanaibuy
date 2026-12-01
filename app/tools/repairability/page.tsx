@@ -48,7 +48,7 @@ import { PageJsonLd } from '@/components/seo/page-json-ld';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'AI Repairability Explorer — SmartBuy AI',
+  title: 'AI Repairability Explorer',
   description:
     'How repairable is each product? The repairability index, spare-parts years, and what the score means — recorded data only, never guessed.',
   alternates: {

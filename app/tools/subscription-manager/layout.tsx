@@ -12,7 +12,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Subscription manager — SmartBuy AI',
+  title: 'Subscription manager',
   description: 'Your consumer subscriptions — streaming, apps, services — in one place, with renewal reminders and flags for duplicates and subscriptions you rarely use.',
   alternates: {
     canonical: `${appConfig.url}/tools/subscription-manager`,

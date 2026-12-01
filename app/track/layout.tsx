@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Track this product \u2014 SmartBuy AI',
+  title: 'Track this product',
   description:
     'Find the matching product on SmartBuy from any store page, then set a price alert on its page.',
   alternates: {

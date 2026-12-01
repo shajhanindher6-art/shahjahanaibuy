@@ -47,7 +47,7 @@ import { listRecentErrors } from '@/services/error-log-admin';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Data quality — Admin — SmartBuy AI',
+  title: 'Data quality — Admin',
   description:
     'Catalog data quality: verification, freshness, coverage, reliability, and refresh monitoring. Admin only.',
   robots: {
@@ -89,7 +89,7 @@ export default async function AdminDataQualityPage({
     noGtin?: string;
   };
 }) {
-  await requireAdminPage();
+  const adminId = await requireAdminPage();
   const service = createSupabaseServiceClient();
 
   if (!service) {
@@ -105,11 +105,11 @@ export default async function AdminDataQualityPage({
   }
 
   const [summary, monitor, healthPanel, rejections, recentErrors] = await Promise.all([
-    getAdminDataQualitySummary(service),
+    getAdminDataQualitySummary(service, { adminUserId: adminId }),
     getRefreshMonitorState(service),
-    getProviderHealthPanel(service),
-    listIngestionRejections(service, 5),
-    listRecentErrors(service, 5),
+    getProviderHealthPanel(service, { adminUserId: adminId }),
+    listIngestionRejections(service, 5, { adminUserId: adminId }),
+    listRecentErrors(service, 5, { adminUserId: adminId }),
   ]);
 
   // Product-level drill-down, with the same quality filters as
@@ -123,7 +123,7 @@ export default async function AdminDataQualityPage({
     noGtin: searchParams.noGtin === '1',
     page: 1,
     pageSize: 100,
-  });
+  }, { adminUserId: adminId });
   const { contexts, merchantSourceMissing } = await getProductQualityContexts(
     service,
     list.products.map((p) => p.id)

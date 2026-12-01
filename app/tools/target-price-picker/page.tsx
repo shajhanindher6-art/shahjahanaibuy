@@ -41,7 +41,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Smart Target-Price Picker — SmartBuy AI',
+  title: 'Smart Target-Price Picker',
   description:
     'Pick a product and get target prices suggested from its recorded price history — recorded low, low recorded point, last price — each with how often it was seen. Recorded prices only.',
   alternates: {

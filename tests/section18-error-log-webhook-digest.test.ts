@@ -20,6 +20,7 @@
  *   recent rows, honest table-missing state, reported read error.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { processWebhookEvent } from '@/services/stripe';
@@ -203,8 +204,7 @@ function makeWebhookClient() {
       }
       throw new Error(`unexpected table ${table}`);
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 /** invoice.paid as the route passes it: data IS the Stripe object. */
@@ -361,6 +361,18 @@ function makeDigestClient() {
           return chain;
         },
         gte: () => chain,
+        // Phase 5.5 Task A — honest gt (Postgres semantics: a
+        // NULL end never passes), so the digest expiry filter is
+        // really exercised here, not silently skipped.
+        gt: (col: string, value: unknown) => {
+          filters.push(
+            (r) =>
+              r[col] !== null &&
+              r[col] !== undefined &&
+              String(r[col]) > String(value)
+          );
+          return chain;
+        },
         order: () => chain,
         limit: (n: number) => {
           limitN = n;
@@ -383,8 +395,7 @@ function makeDigestClient() {
       };
       return chain;
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 describe('digest failure persistence (item 50)', () => {
@@ -423,12 +434,10 @@ describe('digest failure persistence (item 50)', () => {
 
   it('recordDigestFailure resolves without throwing when the client itself throws', async () => {
     const throwingClient = {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       from: () => {
         throw new Error('client boom');
       },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any;
+    } as unknown as AnySupabaseClient;
     await expect(
       recordDigestFailure(throwingClient, 'user-premium', 'weekly_digests insert failed: denied')
     ).resolves.toBeUndefined();
@@ -472,9 +481,42 @@ const ERROR_ROWS: Row[] = [
   },
 ];
 
-function makeErrorLogClient(mode: 'ok' | 'missing' | 'error' | 'throws') {
+function makeErrorLogClient(
+  mode: 'ok' | 'missing' | 'error' | 'throws',
+  profile: 'admin' | 'non-admin' = 'admin'
+) {
   return {
-    from: () => {
+    from: (table: string) => {
+      // Task 12 (F6): listRecentErrors re-verifies the admin via
+      // assertAdminServiceAccess BEFORE touching error_log, so the
+      // 'profiles' query must resolve to an admin row (role 'admin'
+      // with '*' permission). The profiles branch comes first so
+      // the 'throws' mode still throws only on the error_log read,
+      // not on the role verification.
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () =>
+                profile === 'admin'
+                  ? {
+                      data: {
+                        role_id: 'role-admin',
+                        roles: { name: 'admin', permissions: ['*'] },
+                      },
+                      error: null,
+                    }
+                  : {
+                      data: {
+                        role_id: 'role-user',
+                        roles: { name: 'user', permissions: [] },
+                      },
+                      error: null,
+                    },
+            }),
+          }),
+        };
+      }
       if (mode === 'throws') throw new Error('client boom');
       return {
         select: () => ({
@@ -495,13 +537,14 @@ function makeErrorLogClient(mode: 'ok' | 'missing' | 'error' | 'throws') {
         }),
       };
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any;
+  } as unknown as AnySupabaseClient;
 }
 
 describe('listRecentErrors (item 45)', () => {
   it('returns the most recent error rows', async () => {
-    const result = await listRecentErrors(makeErrorLogClient('ok'), 20);
+    const result = await listRecentErrors(makeErrorLogClient('ok'), 20, {
+      adminUserId: 'admin-1',
+    });
     expect(result.tableMissing).toBe(false);
     expect(result.error).toBeUndefined();
     expect(result.errors).toHaveLength(2);
@@ -512,20 +555,34 @@ describe('listRecentErrors (item 45)', () => {
     });
   });
 
+  it('throws before touching error_log for a non-admin caller', async () => {
+    await expect(
+      listRecentErrors(makeErrorLogClient('ok', 'non-admin'), 20, {
+        adminUserId: 'user-1',
+      })
+    ).rejects.toThrow('Admin access required');
+  });
+
   it('reports tableMissing (not a 500, not invented rows) when migration 048 is unapplied', async () => {
-    const result = await listRecentErrors(makeErrorLogClient('missing'), 20);
+    const result = await listRecentErrors(makeErrorLogClient('missing'), 20, {
+      adminUserId: 'admin-1',
+    });
     expect(result).toEqual({ errors: [], tableMissing: true });
   });
 
   it('reports a non-missing-table read error instead of treating it as "no errors"', async () => {
-    const result = await listRecentErrors(makeErrorLogClient('error'), 20);
+    const result = await listRecentErrors(makeErrorLogClient('error'), 20, {
+      adminUserId: 'admin-1',
+    });
     expect(result.tableMissing).toBe(false);
     expect(result.errors).toEqual([]);
     expect(result.error).toBe('boom');
   });
 
   it('reports a client throw as an error, never throws', async () => {
-    const result = await listRecentErrors(makeErrorLogClient('throws'), 20);
+    const result = await listRecentErrors(makeErrorLogClient('throws'), 20, {
+      adminUserId: 'admin-1',
+    });
     expect(result.tableMissing).toBe(false);
     expect(result.errors).toEqual([]);
     expect(result.error).toBe('client boom');

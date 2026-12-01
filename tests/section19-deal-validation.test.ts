@@ -224,7 +224,7 @@ function createStubSupabase(
 ): AnySupabaseClient {
   const query = (table: string) => {
     let rows = [...(tables[table] ?? [])];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional: hand-rolled recursive PostgREST chain mock; per-file method set has no shared type
     const builder: any = {
       select() {
         return builder;
@@ -239,6 +239,12 @@ function createStubSupabase(
       },
       gte(col: string, val: unknown) {
         rows = rows.filter((r) => String(r[col]) >= String(val));
+        return builder;
+      },
+      gt(col: string, val: unknown) {
+        // Overnight B1 (L1) — the fresh-ranking path filters
+        // `.gt('end_at', now)`; end == now is expired.
+        rows = rows.filter((r) => String(r[col]) > String(val));
         return builder;
       },
       in(col: string, vals: unknown[]) {
@@ -278,6 +284,13 @@ function createStubSupabase(
       insert(row: Row) {
         inserts.push({ table, ...row });
         return Promise.resolve({ data: null, error: null });
+      },
+      delete() {
+        // Overnight B1 (M8) — the ranking prune resolves like a
+        // real delete response; the follow-up eq() filters the
+        // per-query copy (harmless here — the phase5 file pins
+        // the actual prune removal).
+        return builder;
       },
       then(
         onFulfilled?: (value: { data: Row[]; error: null }) => unknown,

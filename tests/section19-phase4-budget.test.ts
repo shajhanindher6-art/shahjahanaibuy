@@ -342,10 +342,10 @@ describe('§12 #46 — structured spec inputs for the guided finder', () => {
 describe('§12 #47 — value-ranked similar products', () => {
   it('orders by real saving % first, then lowest price, then match score', () => {
     const ranked = rankSimilarByValue([
-      { slug: 'cheap-no-saving', price: 100, savingPct: null, matchScore: 90 },
-      { slug: 'pricey-big-saving', price: 800, savingPct: 30, matchScore: 50 },
-      { slug: 'cheap-small-saving', price: 150, savingPct: 10, matchScore: 80 },
-      { slug: 'cheapest-big-saving', price: 700, savingPct: 30, matchScore: 60 },
+      { slug: 'cheap-no-saving', priceEstimateUsd: 100, savingPct: null, matchScore: 90 },
+      { slug: 'pricey-big-saving', priceEstimateUsd: 800, savingPct: 30, matchScore: 50 },
+      { slug: 'cheap-small-saving', priceEstimateUsd: 150, savingPct: 10, matchScore: 80 },
+      { slug: 'cheapest-big-saving', priceEstimateUsd: 700, savingPct: 30, matchScore: 60 },
     ]);
     expect(ranked.map((r) => r.slug)).toEqual([
       'cheapest-big-saving',
@@ -357,16 +357,16 @@ describe('§12 #47 — value-ranked similar products', () => {
 
   it('unpriced products rank last — no price, no value claim', () => {
     const ranked = rankSimilarByValue([
-      { slug: 'unpriced', price: null, savingPct: null, matchScore: 99 },
-      { slug: 'priced', price: 500, savingPct: null, matchScore: 50 },
+      { slug: 'unpriced', priceEstimateUsd: null, savingPct: null, matchScore: 99 },
+      { slug: 'priced', priceEstimateUsd: 500, savingPct: null, matchScore: 50 },
     ]);
     expect(ranked.map((r) => r.slug)).toEqual(['priced', 'unpriced']);
   });
 
   it('a null saving ranks below any real saving, never as 0%', () => {
     const ranked = rankSimilarByValue([
-      { slug: 'no-saving', price: 100, savingPct: null, matchScore: 99 },
-      { slug: 'tiny-saving', price: 900, savingPct: 1, matchScore: 50 },
+      { slug: 'no-saving', priceEstimateUsd: 100, savingPct: null, matchScore: 99 },
+      { slug: 'tiny-saving', priceEstimateUsd: 900, savingPct: 1, matchScore: 50 },
     ]);
     expect(ranked[0].slug).toBe('tiny-saving');
   });

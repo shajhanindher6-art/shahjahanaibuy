@@ -216,6 +216,11 @@ export async function isGuestPushSubscribed(): Promise<boolean> {
 /**
  * Remove the browser subscription and delete the guest server-side
  * row (token + endpoint scoped). Best effort, never throws.
+ *
+ * B9: the guest token travels in the JSON request body, never in
+ * the URL — a token in a query string lands in server logs,
+ * browser history and referers. The endpoint is not secret, but
+ * it rides in the same body for consistency.
  */
 export async function unsubscribeGuestPush(): Promise<void> {
   try {
@@ -226,10 +231,13 @@ export async function unsubscribeGuestPush(): Promise<void> {
       const endpoint = subscription.endpoint;
       const guestToken = getGuestPushToken();
       await subscription.unsubscribe().catch(() => undefined);
-      const params = new URLSearchParams({ endpoint });
-      if (guestToken) params.set('guestToken', guestToken);
-      await fetch(`/api/v1/push/subscribe?${params.toString()}`, {
+      await fetch('/api/v1/push/subscribe', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          endpoint,
+          ...(guestToken ? { guestToken } : {}),
+        }),
       }).catch(() => undefined);
     }
   } catch {

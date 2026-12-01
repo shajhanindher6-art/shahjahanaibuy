@@ -45,7 +45,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const service = createSupabaseServiceClient();
-    const panel = await getProviderHealthPanel(service);
+    const panel = await getProviderHealthPanel(service, { adminUserId: auth.userId });
     return apiSuccess(panel);
   } catch (err) {
     logApiError(err, { request, route: 'admin.providers', status: 500 });

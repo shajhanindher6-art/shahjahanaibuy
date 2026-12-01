@@ -1,16 +1,19 @@
 /**
  * Metadata layout for /search (Section 13, Chunk E).
  *
- * The page is a 'use client' component and cannot export
- * metadata itself, so this layout carries it — same pattern as
- * the other metadata wrappers. Brand suffix is "SmartBuy AI".
+ * This layout carries the bare /search landing page's metadata
+ * (title, description, canonical, OG). The ?q= search-results
+ * variant is noindexed by generateMetadata in app/search/page.tsx
+ * — the layout cannot do that itself, because layout metadata is
+ * static and only the page receives searchParams.
+ * Brand suffix is "SmartBuy AI".
  */
 
 import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'AI Product Search \u2014 SmartBuy AI',
+  title: 'AI Product Search',
   description:
     'Search products in natural language \u2014 local-first retailer search with a global import tab. Real catalog prices only.',
   alternates: {

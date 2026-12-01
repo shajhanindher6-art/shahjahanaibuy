@@ -57,7 +57,7 @@ describe('C9 — deals RSS feed', () => {
   });
 
   it('is linked from the deals page', () => {
-    const page = read('app/deals/page.tsx');
+    const page = read('components/deals/deals-page-client.tsx');
     expect(page).toContain('/deals/rss.xml');
     expect(page).toContain('Deals RSS feed');
   });

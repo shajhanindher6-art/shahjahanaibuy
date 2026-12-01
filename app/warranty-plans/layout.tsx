@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Warranty & insurance plans \u2014 SmartBuy AI',
+  title: 'Warranty & insurance plans',
   description:
     'Third-party warranty and insurance plans recorded by an admin from each provider\u2019s own published page. Plans are listed, never recommended.',
   alternates: {

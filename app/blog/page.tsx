@@ -7,6 +7,7 @@ import { useRegion } from '@/components/region/region-provider';
 import { tFor } from '@/lib/i18n';
 import type { Language } from '@/lib/region';
 import { getAllPosts } from '@/lib/blog/posts';
+import { useNonce } from '@/components/csp-nonce-context';
 import { appConfig } from '@/lib/config/app';
 import { buildItemListJsonLd, toJsonLd } from '@/lib/json-ld';
 
@@ -141,6 +142,8 @@ function formatDate(iso: string): string {
 }
 
 export default function BlogPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = useNonce();
   const { language } = useRegion();
   const copy = BLOG_COPY[language] ?? BLOG_COPY.en;
   const posts = getAllPosts();
@@ -178,6 +181,7 @@ export default function BlogPage() {
               {itemListJsonLd && (
                 <script
                   type="application/ld+json"
+                  nonce={nonce ?? undefined}
                   dangerouslySetInnerHTML={{ __html: itemListJsonLd }}
                 />
               )}

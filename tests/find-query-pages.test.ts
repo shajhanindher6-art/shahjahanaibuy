@@ -123,23 +123,23 @@ describe('getSearchTermBySlug — page resolution', () => {
 });
 
 describe('find store links', () => {
-  it('covers all 84 store entries: 80 local + 4 global', () => {
+  it('covers all 85 store entries: 80 local + 5 global', () => {
     expect(LOCAL_STORES.length).toBe(80);
-    expect(GLOBAL_STORES.length).toBe(4);
-    expect(ALL_FIND_STORES.length).toBe(84);
+    expect(GLOBAL_STORES.length).toBe(5);
+    expect(ALL_FIND_STORES.length).toBe(85);
   });
 
-  it('total link instances are 500 queries x 84 stores = 42,000', () => {
-    expect(getFindLinkInstanceTotal()).toBe(42000);
+  it('total link instances are 500 queries x 85 stores = 42,500', () => {
+    expect(getFindLinkInstanceTotal()).toBe(42500);
   });
 
-  it('every query links to 83 unique store search URLs', () => {
-    // 84 entries collapse to 83 unique URLs: the eBay US local entry
+  it('every query links to 84 unique store search URLs', () => {
+    // 85 entries collapse to 84 unique URLs: the eBay US local entry
     // and the global eBay entry both point at ebay.com.
     for (const query of ['macbook air 13', 'best budget laptop 2026']) {
       const links = getFindQueryStoreLinks(query);
-      expect(links.length).toBe(83);
-      expect(new Set(links.map((link) => link.url)).size).toBe(83);
+      expect(links.length).toBe(84);
+      expect(new Set(links.map((link) => link.url)).size).toBe(84);
       const ebayCom = links.filter(
         (link) => new URL(link.url).hostname === 'www.ebay.com'
       );
@@ -149,11 +149,11 @@ describe('find store links', () => {
 
   it('every link is a real https URL on the store domain with no placeholders', { timeout: 10000 }, () => {
     // Section 21, Stage E (W2): bound cut from 60000 to 10000 —
-    // the test is pure CPU (500 queries x 83 links) and measures
+    // the test is pure CPU (500 queries x 84 links) and measures
     // ~2.4s; 10s keeps ~4x headroom without masking a hang.
     for (const term of SEARCH_TERMS) {
       const links = getFindQueryStoreLinks(term.query);
-      expect(links.length).toBe(83);
+      expect(links.length).toBe(84);
       for (const { store, url } of links) {
         // No unfilled template placeholders.
         expect(url).not.toContain('{q}');

@@ -51,11 +51,12 @@
  *     concurrently via Promise.allSettled. A failed/timed-out
  *     section degrades to an empty section — never a failed sitemap.
  *   - A3/A4 — /stores + the 84 /stores/[country]/[slug] pages
- *     (lib/store-directory.ts) and /find + the 500 /find/[query]
- *     pages (lib/search-terms.ts). Both lists are enumerated from
- *     their registries, never hardcoded; the sitemap grows by ~586
- *     URLs, which is expected, and the B3 guard is what keeps
- *     generation safe.
+ *     (lib/store-directory.ts), enumerated from the registry, never
+ *     hardcoded. /find hub remains a static entry; the 500
+ *     /find/[query] pages were removed from the sitemap by H-04
+ *     Strategy A (owner decision, 2026-12-01) — the query pages
+ *     carry robots noindex and stay live for visitors, but a
+ *     sitemap must not list a noindex URL.
  *   - B6 — /rss.xml + /widgets/embed added (both live 200, were
  *     absent). /offline is DELIBERATELY absent: it is the PWA
  *     offline shell, not content, and must never be indexed.
@@ -77,7 +78,6 @@ import { buildTaxonomySitemapEntries } from '@/lib/brand-category-seo';
 import { getLiveSessions } from '@/lib/live-sessions';
 import { getTopCreators } from '@/lib/creator-storefront';
 import { getAllStorePages } from '@/lib/store-directory';
-import { SEARCH_TERMS } from '@/lib/search-terms';
 import { withTimeout } from '@/lib/with-timeout';
 import { EXCLUDED_SLUGS } from '@/lib/public-products';
 
@@ -103,8 +103,18 @@ const STATIC_PAGES: Array<{
   lastModified?: string;
 }> = [
   { path: '', priority: 1.0, changeFrequency: 'daily' },
-  { path: '/search', priority: 0.9, changeFrequency: 'daily' },
-  { path: '/deals', priority: 0.9, changeFrequency: 'daily' },
+  // SEO Batch 2 (M-04): the bare /search page is a thin tool
+  // landing page, and every ?q= variant is noindexed by the
+  // page's own generateMetadata — it no longer warrants the
+  // site's joint-highest priority or a daily changefreq.
+  { path: '/search', priority: 0.5, changeFrequency: 'weekly' },
+  // M-11: sitemap hint lowered while no live deals exist (the
+  // ranked-deals API returns total 0 since the demo deals expired
+  // 30 Nov 2026) — an empty page must not carry the site's
+  // second-highest priority or a daily changefreq. Restore to
+  // 0.9/daily when the ranked-deals API returns total > 0 and
+  // active deals are owner-verified. Same tier as M-04's /search.
+  { path: '/deals', priority: 0.5, changeFrequency: 'weekly' },
   { path: '/compare', priority: 0.8, changeFrequency: 'weekly' },
   { path: '/gifts', priority: 0.7, changeFrequency: 'weekly' },
   { path: '/bundles', priority: 0.7, changeFrequency: 'weekly' },
@@ -178,8 +188,9 @@ const STATIC_PAGES: Array<{
   { path: '/creators', priority: 0.6, changeFrequency: 'weekly' },
   { path: '/warranty-plans', priority: 0.5, changeFrequency: 'monthly' },
   { path: '/extension', priority: 0.6, changeFrequency: 'monthly' },
-  { path: '/sign-up', priority: 0.6, changeFrequency: 'monthly' },
-  { path: '/sign-in', priority: 0.5, changeFrequency: 'monthly' },
+  // SEO Batch 1 (H-05): /sign-in and /sign-up were listed here but
+  // carry noindex in their layouts — sitemaps must not list noindex
+  // URLs. Entries deleted; the auth pages themselves are untouched.
   { path: '/events/black-friday', priority: 0.6, changeFrequency: 'monthly' },
   { path: '/events/11-11', priority: 0.6, changeFrequency: 'monthly' },
   { path: '/events/eid', priority: 0.6, changeFrequency: 'monthly' },
@@ -208,9 +219,24 @@ const STATIC_PAGES: Array<{
   { path: '/stores', priority: 0.7, changeFrequency: 'weekly' },
   { path: '/find', priority: 0.7, changeFrequency: 'weekly' },
   { path: '/tools/coupons-cashback', priority: 0.6, changeFrequency: 'weekly' },
+  // SEO Batch 1 (M-09): the 10 tool pages that existed as routes
+  // but were missing from the sitemap. Priority/changefreq match
+  // the neighbouring tool entries (0.6, weekly).
+  { path: '/tools/compatibility-checker', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/deal-stacker', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/energy-cost', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/negotiation-coach', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/own-it-check', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/persona-fit', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/price-match', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/refurbished-checklist', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/repairability', priority: 0.6, changeFrequency: 'weekly' },
+  { path: '/tools/upgrade-advisor', priority: 0.6, changeFrequency: 'weekly' },
   { path: '/rss.xml', priority: 0.5, changeFrequency: 'weekly' },
   { path: '/deals/rss.xml', priority: 0.5, changeFrequency: 'daily' },
-  { path: '/widgets/embed', priority: 0.5, changeFrequency: 'monthly' },
+  // SEO Batch 3 (F1): /widgets/embed is NOT listed — it carries
+  // robots noindex (chromeless iframe embed), and a sitemap must
+  // not list a noindex URL. It was listed here until Batch 3.
 ];
 
 function staticSitemap(baseUrl: string): MetadataRoute.Sitemap {
@@ -258,6 +284,17 @@ async function productSitemap(baseUrl: string): Promise<MetadataRoute.Sitemap> {
       .abortSignal(AbortSignal.timeout(SITEMAP_QUERY_TIMEOUT_MS));
 
     if (products) {
+      // SEO Batch 2 (L-15): the .limit(500) below is a silent cap
+      // — a 501st product would vanish from the sitemap with no
+      // trace. At ~11 products this cannot trigger; if it ever
+      // does, the warning surfaces in the server logs so the cap
+      // is paginated before URLs go missing. Same warning in
+      // taxonomySitemap below.
+      if (products.length === 500) {
+        console.warn(
+          '[sitemap] product query hit the 500-row cap — products beyond the cap are omitted from the sitemap; paginate before the catalog approaches 500 products.'
+        );
+      }
       for (const product of products as Array<{
         slug: string;
         updated_at: string | null;
@@ -295,8 +332,11 @@ function blogSitemap(baseUrl: string): MetadataRoute.Sitemap {
  * derived from the products table's `brand` / `category` text
  * columns only (lib/brand-category-seo.ts), so every URL listed
  * here has at least one product behind it — no invented slugs.
- * Same style as the product entries: absolute URL, weekly, 0.6,
- * no lastModified (no per-listing modification date is recorded).
+ * Same style as the product entries: absolute URL, weekly, 0.6.
+ * SEO Batch 2 (M-06): lastModified is now the latest real
+ * `updated_at` among the listing's products (see
+ * buildTaxonomySitemapEntries); omitted when no product behind
+ * the listing carries a timestamp.
  */
 async function taxonomySitemap(baseUrl: string): Promise<MetadataRoute.Sitemap> {
   try {
@@ -306,19 +346,34 @@ async function taxonomySitemap(baseUrl: string): Promise<MetadataRoute.Sitemap> 
 
     const { data: products } = await supabase
       .from('products')
-      .select('brand, category')
+      // SEO Batch 2 (M-06): updated_at feeds the taxonomy entries'
+      // lastModified (latest product update per listing — real
+      // dates only, never fabricated). Ordered newest-first like
+      // productSitemap, same 500-row bound.
+      .select('brand, category, updated_at')
       .is('deleted_at', null)
       // Section 14: exclude the sample-laptop health-check row, or
       // its brand ('Sample') would mint a /brands/sample URL.
       .neq('slug', EXCLUDED_SLUGS[0])
+      .order('updated_at', { ascending: false })
       .limit(500)
       // Section 15 (B3): same timeout guard as productSitemap.
       .abortSignal(AbortSignal.timeout(SITEMAP_QUERY_TIMEOUT_MS));
 
     if (!products) return [];
+    // SEO Batch 2 (L-15): same silent-cap warning as productSitemap.
+    if (products.length === 500) {
+      console.warn(
+        '[sitemap] taxonomy query hit the 500-row cap — products beyond the cap are omitted from the taxonomy sitemap entries; paginate before the catalog approaches 500 products.'
+      );
+    }
     return buildTaxonomySitemapEntries(
       baseUrl,
-      products as Array<{ brand: string | null; category: string | null }>
+      products as Array<{
+        brand: string | null;
+        category: string | null;
+        updated_at: string | null;
+      }>
     );
   } catch {
     // If DB is unavailable, return no taxonomy entries rather than
@@ -376,7 +431,7 @@ async function creatorSitemap(
 
 /**
  * Store directory pages (Section 15, A3). Pure registry data —
- * lib/store-directory.ts enumerates the 84 pages (80 local + 4
+ * lib/store-directory.ts enumerates the 85 pages (80 local + 5
  * worldwide) from lib/stores.ts, so no URL here is ever invented
  * and no database is touched. No lastModified — no per-store
  * modification date is recorded.
@@ -389,29 +444,14 @@ function storeSitemap(baseUrl: string): MetadataRoute.Sitemap {
   }));
 }
 
-/**
- * Curated query pages (Section 15, A4). Pure curated data —
- * lib/search-terms.ts holds the 500 hand-curated queries, so every
- * /find/[query] URL here has a real page behind it (the page 404s
- * on any other slug). No database is touched. No lastModified —
- * the list changes only when a term is curated in or out.
- */
-function findSitemap(baseUrl: string): MetadataRoute.Sitemap {
-  return SEARCH_TERMS.map((term) => ({
-    url: `${baseUrl}/find/${term.slug}`,
-    changeFrequency: 'weekly',
-    priority: 0.6,
-  }));
-}
-
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = appConfig.url;
   // Section 15 (B3): the four Supabase-backed sections run
   // CONCURRENTLY under Promise.allSettled, each waiter-bounded by
   // withTimeout(SITEMAP_QUERY_TIMEOUT_MS). A section that throws,
   // errors, or times out degrades to an empty section — it can
-  // never fail or hang the whole sitemap. The static, store, find,
-  // and blog sections never touch the database, so they are always
+  // never fail or hang the whole sitemap. The static, store, and
+  // blog sections never touch the database, so they are always
   // present even when every DB section fails open.
   const [products, taxonomy, live, creators] = await Promise.allSettled([
     withTimeout(
@@ -446,7 +486,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...settled(live),
     ...settled(creators),
     ...storeSitemap(baseUrl),
-    ...findSitemap(baseUrl),
     ...blogSitemap(baseUrl),
   ];
 }

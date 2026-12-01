@@ -29,82 +29,23 @@
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 import { logger } from '@/lib/config/logger';
 import { getProducts } from '@/services/products';
-import {
-  estimateFootprint,
-  bandLabel,
-  type EcoBand,
-  type EcoEstimate,
-} from '@/services/eco-footprint';
-import {
-  sustainabilityFromRecorded,
-  recordedBandLabel,
-  getProductEndurance,
-} from '@/services/hardware-endurance';
+import { getProductEndurance } from '@/services/hardware-endurance';
 import {
   computeRepairabilityIndex,
   getProductRepairability,
   type RepairabilityIndex,
 } from '@/services/repairability';
 
-export type CarbonKind = 'recorded' | 'estimate' | 'unknown';
+// Phase 5 (WS5): the pure carbon label lives in
+// lib/carbon-label-pure.ts now (see its header — the move keeps the
+// server data-access imports in this file out of client bundles).
+// Re-exported here so every existing importer keeps working, and
+// imported for getSustainabilitySummary below.
+import { resolveCarbonLabel } from './carbon-label-pure';
+import type { CarbonLabel, CarbonKind } from './carbon-label-pure';
 
-export interface CarbonLabel {
-  kind: CarbonKind;
-  /** kg CO2e, or null when unknown. */
-  kgCO2e: number | null;
-  /** Band (A+–E) against the category baseline, or null when unknown. */
-  band: EcoBand | null;
-  /** Category baseline in kg CO2e, or null when the category is unknown. */
-  categoryBaseKg: number | null;
-  /** The exact source line the UI must show next to the number. */
-  sourceNote: string;
-}
-
-/**
- * One carbon label for a product. Recorded beats estimate; estimate
- * is labeled as an estimate; unknown shows no number. Pure — no I/O.
- */
-export function resolveCarbonLabel(input: {
-  recordedKg: number | null | undefined;
-  category: string | null | undefined;
-  priceUsd: number | null | undefined;
-}): CarbonLabel {
-  const recorded = sustainabilityFromRecorded({
-    carbonFootprintKg: input.recordedKg,
-    category: input.category,
-  });
-  if (recorded.status === 'recorded' && recorded.kgCO2e !== null) {
-    return {
-      kind: 'recorded',
-      kgCO2e: recorded.kgCO2e,
-      band: recorded.band,
-      categoryBaseKg: recorded.categoryBaseKg,
-      sourceNote:
-        recorded.band !== null
-          ? `Recorded footprint — ${recordedBandLabel(recorded.band)}.`
-          : 'Recorded footprint — no category baseline to rank it against.',
-    };
-  }
-
-  const estimate: EcoEstimate | null = estimateFootprint(input.category, input.priceUsd);
-  if (estimate !== null) {
-    return {
-      kind: 'estimate',
-      kgCO2e: estimate.kgCO2e,
-      band: estimate.band,
-      categoryBaseKg: estimate.categoryBaseKg,
-      sourceNote: `Estimate only — not a certified lifecycle assessment. ${bandLabel(estimate.band)}.`,
-    };
-  }
-
-  return {
-    kind: 'unknown',
-    kgCO2e: null,
-    band: null,
-    categoryBaseKg: null,
-    sourceNote: 'No carbon data recorded for this product, and its category has no estimate baseline.',
-  };
-}
+export { resolveCarbonLabel };
+export type { CarbonLabel, CarbonKind };
 
 // ---------------------------------------------------------------------------
 // Refurbished listings (migration 029 — starts empty by design)

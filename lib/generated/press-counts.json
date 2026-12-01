@@ -1,6 +1,6 @@
 {
-  "tests": 4953,
-  "files": 359,
-  "date": "2026-11-22",
+  "tests": 5823,
+  "files": 419,
+  "date": "2026-11-25",
   "generatedBy": "scripts/generate-press-counts.mjs — do not edit by hand; run `npm run generate:press-counts` after the suite changes"
 }

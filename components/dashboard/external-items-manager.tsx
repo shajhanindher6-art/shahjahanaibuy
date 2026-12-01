@@ -231,7 +231,7 @@ export function ExternalItemsManager() {
                           <a
                             href={item.external_url}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="nofollow sponsored noreferrer"
                             aria-label={`Open ${item.external_title} at ${item.external_store ?? 'external store'}`}
                           >
                             <ExternalLink className="h-4 w-4" />

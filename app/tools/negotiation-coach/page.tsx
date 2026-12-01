@@ -42,6 +42,14 @@ import {
   getToolPriceHistory,
 } from '@/services/tool-integration';
 import { analyzeNegotiationGap, buildNegotiationDraft } from '@/services/negotiation';
+import {
+  CURRENCY_NOT_RECORDED_LABEL,
+  formatAmountInCurrency,
+  fxEstimateLine,
+  lowestEstimatedUsd,
+  recordedUsdEntry,
+} from '@/lib/cheapest-price';
+import type { CheapestPriceInCurrency } from '@/services/products';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 import { CopyTextButton } from '@/components/tools/copy-text-button';
 import { PriceAlertDialog } from '@/components/products/price-alert-dialog';
@@ -50,7 +58,7 @@ import { parseNegotiationCoachParams } from '@/lib/negotiation-coach';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Negotiation Coach — SmartBuy AI',
+  title: 'Negotiation Coach',
   description:
     'Pick a product and a target price: see the gap vs the real recorded low, get a polite message draft to send the seller yourself, and set a price alert. SmartBuy cannot negotiate with retailers.',
   alternates: {
@@ -90,16 +98,35 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
   const hasQuery = selectedProduct !== null && params.targetUsd !== null;
 
   // Gap math vs recorded data only. The cheapest price is the
-  // lowest in-stock merchant listing; the low/average come from
-  // the product's recorded price_history points.
-  let cheapestUsd: number | null = null;
+  // FX-estimated USD comparison ("≈") of the lowest in-stock
+  // merchant listing — the ONLY cross-currency comparable key vs
+  // the USD target; raw prices across currencies are never
+  // compared. The low/average come from the product's recorded
+  // price_history points (stored without a currency — shown as
+  // recorded, see the footnote below).
+  let cheapestEstimateUsd: number | null = null;
+  let cheapestByCurrency: CheapestPriceInCurrency[] = [];
+  let cheapestEstimateApproximate = false;
+  // Recorded-USD price only (for the price-alert dialog, which
+  // watches a recorded USD price — never an FX estimate).
+  let cheapestRecordedUsd: number | null = null;
   let pointsUsed = 0;
   let lowestRecordedUsd: number | null = null;
   let gap: ReturnType<typeof analyzeNegotiationGap> = null;
   let draft: string | null = null;
   if (hasQuery && selectedProduct && params.targetUsd !== null) {
     const lowest = await getLowestMerchantPrices(supabase, [selectedProduct.id]);
-    cheapestUsd = lowest.get(selectedProduct.id)?.price ?? null;
+    const productLowest = lowest.get(selectedProduct.id);
+    cheapestByCurrency = productLowest?.cheapestByCurrency ?? [];
+    cheapestEstimateUsd = lowestEstimatedUsd(productLowest);
+    // Approximate exactly when the entry behind the minimum
+    // estimate is approximate (non-USD conversion, or assumed USD).
+    const estimateEntry =
+      cheapestEstimateUsd === null
+        ? null
+        : cheapestByCurrency.find((e) => e.estimatedUsd === cheapestEstimateUsd) ?? null;
+    cheapestEstimateApproximate = estimateEntry?.fxApproximate ?? false;
+    cheapestRecordedUsd = recordedUsdEntry(productLowest)?.price ?? null;
     const history = await getToolPriceHistory(supabase, selectedProduct.id, { limit: 500 });
     const points = (history.history ?? []).map((h) => ({
       price: Number(h.price),
@@ -107,7 +134,9 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
     }));
     pointsUsed = points.filter((p) => Number.isFinite(p.price) && p.price > 0).length;
     lowestRecordedUsd = history.lowestPrice ?? null;
-    gap = analyzeNegotiationGap(cheapestUsd, points, params.targetUsd);
+    gap = analyzeNegotiationGap(cheapestEstimateUsd, points, params.targetUsd, {
+      currentCheapestApproximate: cheapestEstimateApproximate,
+    });
     draft = gap
       ? buildNegotiationDraft({
           productName: selectedProduct.name,
@@ -239,9 +268,31 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
                 <div className="rounded-md bg-muted p-3">
                   <dt className="text-muted-foreground">Cheapest today</dt>
                   <dd className="mt-1 font-semibold">
-                    {gap.currentCheapestUsd !== null
-                      ? `$${gap.currentCheapestUsd.toFixed(2)}`
-                      : 'Unknown'}
+                    {cheapestByCurrency.length > 0 ? (
+                      <>
+                        {cheapestByCurrency.map((entry) => {
+                          const estimate = fxEstimateLine(entry);
+                          return (
+                            <span key={entry.currencyCode} className="block">
+                              {formatAmountInCurrency(entry.price, entry.currencyCode)}
+                              {entry.currencyAssumed && (
+                                <span className="font-normal text-muted-foreground">
+                                  {' '}
+                                  · {CURRENCY_NOT_RECORDED_LABEL}
+                                </span>
+                              )}
+                              {estimate !== null && (
+                                <span className="block text-xs font-normal text-muted-foreground">
+                                  {estimate}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </>
+                    ) : (
+                      'Unknown'
+                    )}
                   </dd>
                 </div>
                 <div className="rounded-md bg-muted p-3">
@@ -268,6 +319,11 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
                   ? ` · prices last checked ${new Date(selectedProduct.dataFreshness).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
                   : ''}
                 . Recorded prices only — nothing here is a live price.
+                The gap is computed against the FX-estimated USD
+                comparison (≈), never against raw prices in different
+                currencies; the lowest/average recorded figures come
+                from price history, which is stored without a
+                currency and shown as recorded.
               </p>
               {pointsUsed === 0 && (
                 <p className="mt-2 text-sm text-muted-foreground">
@@ -283,11 +339,13 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
                   set an alert if you want to be told when it drops
                   further.
                 </p>
-              ) : gap.gapVsCurrentUsd !== null ? (
+              ) : gap.gapVsCurrentComparableUsd !== null ? (
                 <p className="mt-3 text-sm">
-                  Gap to today&apos;s cheapest price:{' '}
+                  Gap to today&apos;s cheapest price
+                  {gap.currentCheapestApproximate ? ' (FX estimate ≈)' : ''}:{' '}
                   <span className="font-medium">
-                    ${Math.abs(gap.gapVsCurrentUsd).toFixed(2)}
+                    {gap.currentCheapestApproximate ? '≈ ' : ''}$
+                    {Math.abs(gap.gapVsCurrentComparableUsd).toFixed(2)}
                     {gap.gapVsCurrentPct !== null
                       ? ` (${Math.abs(gap.gapVsCurrentPct)}% below)`
                       : ''}
@@ -326,7 +384,7 @@ export default async function NegotiationCoachPage({ searchParams }: Negotiation
                     <PriceAlertDialog
                       productId={selectedProduct.id}
                       productName={selectedProduct.name}
-                      currentPrice={cheapestUsd}
+                      currentPrice={cheapestRecordedUsd}
                       initialTargetPrice={gap.targetUsd}
                       triggerLabel={`Set alert at $${gap.targetUsd.toFixed(2)}`}
                     />

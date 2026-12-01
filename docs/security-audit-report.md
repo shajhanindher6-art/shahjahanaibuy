@@ -1,4 +1,16 @@
-# SmartBuy AI — Security Audit Report (Section 18)
+> **STALENESS NOTICE — added 23 November 2026 (overnight repair, Cycle 6,
+> finding M-72).** This report is a snapshot of the Section 18 gate run on
+> **12 November 2026** (254 files / 3,066 tests, First Load figures, and
+> statuses as of that date). Those numbers are **stale and superseded by
+> later work** — do not treat them as the current security posture, and do
+> not treat anything below as a live claim. The report is kept for its
+> historical record of what was fixed in Section 18; it is NOT updated
+> in place. For the current incident procedure, see
+> `docs/incident-response.md` (draft for owner review). For backup/restore
+> readiness, see §6 of that document — restore remains untested and no
+> backup is claimed.
+>
+> # SmartBuy AI — Security Audit Report (Section 18)
 
 **Section 18 report — Production Readiness, Security Hardening & System Reliability. Dated 12 November 2026.**
 **Gate (verified, coordinator run, 12 Nov 2026):** `npx tsc --noEmit` 0 errors · full vitest **254 files / 3,066 tests passed, 4 skipped (3,070 total), 0 failed** (baseline at audit: 216 files / 2,685 tests → +38 files, +381 tests) · `npm run test:a11y` **19/19 PASS** (10 axe checks, was 7/7) · `npm run check:press-counts` OK, `lib/generated/press-counts.json` re-locked to 3,066/254, dated 2026-11-12 · clean build (placeholder env) exit 0, first run — **800 static pages, 316 routes** · First Load: `/products/[slug]` **331 kB** (budget ≤350 kB ✓), homepage `/` 322 kB, `/scan` 315 kB · `npm run lint` exit 0, 0 errors, 16 warnings (lint now runs in the build — `eslint.ignoreDuringBuilds` removed from `next.config.js`).

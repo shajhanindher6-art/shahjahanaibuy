@@ -18,6 +18,13 @@
 import { parseCsvDocument } from './providers/csv-provider';
 import { validateGtin } from '@/lib/gtin';
 import { validateImageUrl } from '@/lib/image-url';
+import { isCurrencyCode } from '@/lib/currency-converter';
+import { validateMerchantUrl } from '@/lib/verification/merchant-url';
+import {
+  probeMerchantUrlLiveness,
+  type LinkLivenessResult,
+} from '@/lib/verification/merchant-url';
+import { validateMerchantSku } from '@/lib/verification/merchant-sku';
 import { validateModelNumber } from '@/lib/model-identity';
 import { validateSpecEntries, type SpecEntryInput } from '@/lib/spec-templates';
 import {
@@ -49,6 +56,16 @@ export const INTAKE_OPTIONAL_COLUMNS = [
   'gtin',
   'sku',
   'model_number',
+  /**
+   * Phase 5, WS1 (C1) — the merchant listing URL (CSV column
+   * `listing_url`; eBay rows carry it as `listingUrl` from
+   * itemWebUrl). It is the listing the price was observed on: the
+   * review validates its host against the merchant, the approve
+   * stores it on merchant_products.url, and the 9-point gate's
+   * product-url leg reads it back. A row without it can never
+   * become verified.
+   */
+  'listing_url',
   // FINAL 100%, F-P1-22 — specs column (see parseSpecColumn).
   'specs',
   // FINAL 100%, F-P2-09 — variants column (see parseVariantColumn).
@@ -69,6 +86,16 @@ export interface IntakeRowInput {
   imageUrl?: string;
   gtin?: string;
   sku?: string;
+  /**
+   * Phase 5, WS1 (C1) — the merchant product-page URL this
+   * row's price was observed on (eBay: itemWebUrl; CSV: the
+   * `listing_url` column). Validated against the merchant's host
+   * in reviewIntakeRows, stored on merchant_products.url at
+   * approve, and read back by the 9-point gate's product-url leg.
+   * Absent for manual rows (unverifiable by definition); required
+   * for eBay rows.
+   */
+  listingUrl?: string;
   /**
    * Section 20, #6: manufacturer model number, recorded verbatim
    * from the CSV `model_number` column. Optional — 0/10 live
@@ -126,6 +153,16 @@ export interface IntakeReviewedRow {
    * to check before ticking "Include anyway".
    */
   duplicateDetail?: string;
+  /**
+   * Cycle 3 (M-57) — liveness probe result for the row's listing
+   * URL, attached by `annotateLinkLiveness` in the preview step
+   * only. Absent when the row carries no listing URL (or the
+   * probe was not run). A 'dead' link is a flag for the reviewer,
+   * never a rejection: the row's status is unchanged by it.
+   * 'unverified' means the probe could not tell (bot-wall,
+   * timeout, or no host rule) — not that the link is dead.
+   */
+  linkLiveness?: LinkLivenessResult;
   /** Validated, parsed values. Null unless the row is usable. */
   data: {
     name: string;
@@ -141,6 +178,8 @@ export interface IntakeReviewedRow {
     imageUrl?: string;
     gtin?: string;
     sku?: string;
+    /** Phase 5, WS1 (C1) — validated merchant listing URL (see IntakeRowInput). */
+    listingUrl?: string;
     modelNumber?: string;
     specs?: SpecEntryInput[];
     variants?: ProductVariantInput[];
@@ -200,6 +239,14 @@ export interface IntakeCatalogContext {
   existingModelsBySlug?: Map<string, string | null>;
   /** Normalized merchant slug OR name -> merchant id. */
   knownMerchants: Map<string, string>;
+  /**
+   * Phase 5, WS1 (C1) — merchant id -> canonical slug, for the
+   * listing-URL-host and SKU-format checks in reviewIntakeRows.
+   * Optional like existingGtins — a missing map means "no slug
+   * lookup available" and the review falls back to the raw
+   * merchant string. loadCatalogContext always fills it.
+   */
+  merchantSlugsById?: Map<string, string>;
   /** Upper-case currency code -> currency id. */
   knownCurrencies: Map<string, string>;
 }
@@ -220,6 +267,8 @@ export interface IntakeInsertPlan {
     price: number;
     currencyId: string;
     merchantSku?: string;
+    /** Phase 5, WS1 (C1) — validated listing URL, stored on merchant_products.url. */
+    url?: string;
   };
   /** Validated spec entries from the CSV `specs` column (F-P1-22). */
   specs?: SpecEntryInput[];
@@ -500,6 +549,8 @@ export function parseIntakeCsv(csv: string): {
       imageUrl: getField(row, ['image_url', 'image']) || undefined,
       gtin: getField(row, ['gtin']) || undefined,
       sku: getField(row, ['sku']) || undefined,
+      // Phase 5, WS1 (C1) — CSV `listing_url` column.
+      listingUrl: getField(row, ['listing_url']) || undefined,
       modelNumber: getField(row, ['model_number']) || undefined,
       specs: parsedSpecs.specs.length > 0 ? parsedSpecs.specs : undefined,
       specParseErrors: parsedSpecs.errors.length > 0 ? parsedSpecs.errors : undefined,
@@ -602,6 +653,19 @@ export function reviewIntakeRows(
           field: 'currency',
           reason: `Unknown currency code "${input.currency.toUpperCase()}" — no matching currency exists`,
         });
+      } else if (!isCurrencyCode(input.currency.trim().toUpperCase())) {
+        // Phase 5, WS1 (C1) — the code must also be a SUPPORTED
+        // code (the gate's 51-list), not merely present in the
+        // currencies table: a row whose currency the gate cannot
+        // honour could never become verified, so review rejects
+        // it now instead of letting it through to a gate refusal.
+        // A missing code is already an error above; an unknown
+        // code is already an error above.
+        errors.push({
+          row,
+          field: 'currency',
+          reason: `Currency "${input.currency.toUpperCase()}" is not a supported code — it cannot be verified`,
+        });
       }
     }
 
@@ -617,6 +681,49 @@ export function reviewIntakeRows(
           field: 'merchant',
           reason: `Unknown merchant "${input.merchant}" — merchants are never auto-created; add the merchant first`,
         });
+      }
+    }
+
+    // Phase 5, WS1 (C1) — listing URL host vs merchant, and SKU
+    // vs the merchant's format rule. The merchant slug comes
+    // from the catalog context when available, else the raw
+    // merchant string (the validators canonicalise it). An
+    // unknown merchant already errored above, so these checks
+    // only run for a known merchant.
+    const merchantSlugForValidation =
+      merchantId !== null
+        ? (context.merchantSlugsById?.get(merchantId) ?? input.merchant)
+        : null;
+    if (merchantSlugForValidation !== null) {
+      if (input.listingUrl) {
+        const urlCheck = validateMerchantUrl(merchantSlugForValidation, input.listingUrl);
+        if (!urlCheck.valid) {
+          errors.push({
+            row,
+            field: 'listing_url',
+            reason: urlCheck.reason ?? 'Invalid listing URL',
+          });
+        }
+      } else if (normalizeIntakeKey(input.merchant) === 'ebay') {
+        // An eBay row without its listing URL cannot be tied to
+        // any genuine listing — the gate's product-url leg could
+        // never pass it, so review rejects it now.
+        errors.push({
+          row,
+          field: 'listing_url',
+          reason:
+            'eBay rows must carry the merchant listing URL (itemWebUrl) — the listing cannot be verified without it',
+        });
+      }
+      if (input.sku) {
+        const skuCheck = validateMerchantSku(merchantSlugForValidation, input.sku);
+        if (!skuCheck.valid) {
+          errors.push({
+            row,
+            field: 'sku',
+            reason: skuCheck.reason ?? 'Invalid merchant SKU',
+          });
+        }
       }
     }
 
@@ -915,6 +1022,9 @@ export function reviewIntakeRows(
               ...(normalizedImageUrl ? { imageUrl: normalizedImageUrl } : {}),
               ...(normalizedGtin ? { gtin: normalizedGtin } : {}),
               ...(input.sku ? { sku: input.sku } : {}),
+              // Phase 5, WS1 (C1) — the validated listing URL rides
+              // the plan to merchant_products.url.
+              ...(input.listingUrl ? { listingUrl: input.listingUrl } : {}),
               ...(input.modelNumber ? { modelNumber: input.modelNumber } : {}),
               ...(validatedSpecs ? { specs: validatedSpecs } : {}),
               ...(validatedVariants ? { variants: validatedVariants } : {}),
@@ -934,6 +1044,65 @@ export function reviewIntakeRows(
       nearDuplicates: reviewed.filter((r) => r.status === 'near-duplicate').length,
     },
   };
+}
+
+/**
+ * Cycle 3 (M-57) — attach a liveness probe result to every
+ * reviewed row that carries a listing URL.
+ *
+ * Runs in the preview step only, never in the hot import path:
+ * the probe is a best-effort HEAD request per row (parallel,
+ * one timeout each), and a row's verdict never changes its
+ * status — a 'dead' link is flagged for the reviewer to check
+ * before approval, an 'unverified' link is shown as unverified,
+ * and a row with no listing URL gets no annotation at all.
+ *
+ * Never throws and never fails the preview: a probe that errors
+ * reports 'unverified' (the probe function maps every failure
+ * mode to it), and a failure of the whole annotation still
+ * returns the un-annotated review. Returns a NEW review object;
+ * the input is not mutated.
+ *
+ * The merchant slug for each probe comes from the reviewed row's
+ * validated merchant (the same slug the host check used), so the
+ * probe only ever fetches the merchant's own domain.
+ */
+export async function annotateLinkLiveness(
+  review: IntakeReview,
+  options?: {
+    /** Test-only / custom fetch implementation (defaults to global fetch). */
+    fetchFn?: typeof fetch;
+    /** Per-row HEAD timeout in ms (default 3000 for preview). */
+    timeoutMs?: number;
+  }
+): Promise<IntakeReview> {
+  const timeoutMs = options?.timeoutMs ?? 3000;
+  const annotated = await Promise.all(
+    review.rows.map(async (row) => {
+      const listingUrl = row.data?.listingUrl;
+      const merchant = row.data?.merchant;
+      if (!listingUrl || !merchant) return row;
+      try {
+        const linkLiveness = await probeMerchantUrlLiveness(merchant, listingUrl, {
+          ...(options?.fetchFn ? { fetchFn: options.fetchFn } : {}),
+          timeoutMs,
+        });
+        return { ...row, linkLiveness };
+      } catch {
+        // Best-effort: a probe that throws outright still
+        // annotates as unverified instead of failing the preview.
+        return {
+          ...row,
+          linkLiveness: {
+            status: 'unverified' as const,
+            detail: 'Probe failed — liveness could not be confirmed',
+            checkedAt: new Date().toISOString(),
+          },
+        };
+      }
+    })
+  );
+  return { ...review, rows: annotated };
 }
 
 /**
@@ -988,6 +1157,9 @@ export function planIntakeInsert(reviewedRows: IntakeReviewedRow[]): IntakeInser
         price: d.price,
         currencyId: d.currencyId,
         ...(d.sku ? { merchantSku: d.sku } : {}),
+        // Phase 5, WS1 (C1) — the listing URL is stored on the
+        // merchant row so the gate can read it back.
+        ...(d.listingUrl ? { url: d.listingUrl } : {}),
       },
       ...(d.specs ? { specs: d.specs } : {}),
       ...(d.variants ? { variants: d.variants } : {}),

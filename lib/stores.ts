@@ -33,9 +33,17 @@
  *   it gets the global fallback.
  * - GLOBAL FALLBACK: getStoresForCountry() returns the local list
  *   when a country has one, otherwise GLOBAL_STORES (Amazon.com,
- *   eBay.com, AliExpress, Google Shopping — search links only,
+ *   eBay.com, AliExpress, DHGate, Google Shopping — search links only,
  *   same honest note, no partnership claimed). A product page
  *   therefore never renders an empty store section.
+ * - DHGate (M-10, 2026-11-23): the DHGate CJ program was approved
+ *   21 Nov 2026 (Active), so DHGate joins the global fallback as a
+ *   search link — the same honest note as the other globals, no
+ *   partnership or price claimed. Its search pattern
+ *   (dhgate.com/wholesale/search.do?searchkey={q}) is the documented
+ *   DHGate pattern, corroborated by two independent public
+ *   references. B&H Photo stays OUT until its CJ manual review
+ *   approves (still Pending).
  * - Verification levels (see the per-group comments below):
  *   "verbatim" = the exact search URL appeared in a search result
  *   or a live page fetch; "platform-family" = the pattern is the
@@ -319,13 +327,17 @@ export function getLocalStores(countryCode: string | null | undefined): LocalSto
  * price, no stock, no deal, no partnership claimed. Amazon.com is
  * listed here, but product pages filter it out when the priced
  * Amazon "Where to Buy" row is already shown (same link would
- * otherwise appear twice); eBay, AliExpress and Google Shopping
- * always remain.
+ * otherwise appear twice); eBay, AliExpress, DHGate and Google
+ * Shopping always remain.
  */
 export const GLOBAL_STORES: LocalStore[] = [
   { name: 'Amazon', slug: 'amazon', countryCode: 'GLOBAL', websiteUrl: 'https://www.amazon.com', searchUrlTemplate: 'https://www.amazon.com/s?k={q}' },
   { name: 'eBay', slug: 'ebay', countryCode: 'GLOBAL', websiteUrl: 'https://www.ebay.com', searchUrlTemplate: 'https://www.ebay.com/sch/i.html?_nkw={q}' },
   { name: 'AliExpress', slug: 'aliexpress', countryCode: 'GLOBAL', websiteUrl: 'https://www.aliexpress.com', searchUrlTemplate: 'https://www.aliexpress.com/wholesale?SearchText={q}' },
+  // M-10 (2026-11-23): DHGate — CJ program approved 21 Nov 2026
+  // (Active). Search pattern verified from DHGate's documented
+  // search URL (wholesale/search.do?searchkey=). Search link only.
+  { name: 'DHGate', slug: 'dhgate', countryCode: 'GLOBAL', websiteUrl: 'https://www.dhgate.com', searchUrlTemplate: 'https://www.dhgate.com/wholesale/search.do?searchkey={q}' },
   { name: 'Google Shopping', slug: 'google-shopping', countryCode: 'GLOBAL', websiteUrl: 'https://www.google.com', searchUrlTemplate: 'https://www.google.com/search?tbm=shop&q={q}' },
 ];
 

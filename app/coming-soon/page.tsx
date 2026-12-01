@@ -29,11 +29,25 @@ import { SiteFooter } from '@/components/layout/site-footer';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Coming soon — SmartBuy AI',
+  title: 'Coming soon',
   description:
     'What SmartBuy AI has planned next, and what is blocking each item. No launch dates are promised.',
   alternates: {
     canonical: `${appConfig.url}/coming-soon`,
+  },
+  openGraph: {
+    title: 'Coming soon — SmartBuy AI',
+    description:
+      'What SmartBuy AI has planned next, and what is blocking each item. No launch dates are promised.',
+    url: `${appConfig.url}/coming-soon`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Coming soon — SmartBuy AI',
+    description:
+      'What SmartBuy AI has planned next, and what is blocking each item. No launch dates are promised.',
   },
 };
 

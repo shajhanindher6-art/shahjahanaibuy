@@ -212,16 +212,57 @@ function isAmazonHostname(host: string): boolean {
 }
 
 /**
+ * CJ Affiliate tracking domains (M-10, 2026-11-23).
+ *
+ * CJ rotates click tracking across a small set of nonsense-word
+ * domains it owns; a real CJ `linkCode` click URL carries one of
+ * these as its host. The set below is CJ's documented rotation,
+ * corroborated by two independent public references (both list the
+ * same five hosts as CJ-owned), and matches the four stems the
+ * remediation register names (anrdoezrs, jdoqocy, tkqlhce,
+ * dpbolvw) plus kqzyfj, which both references also list.
+ *
+ * Exact hosts only — never a wildcard, never a suffix match: a
+ * lookalike such as `evil.anrdoezrs.net` or `anrdoezrs.net.evil.com`
+ * must NOT pass. `www.` is stripped first, same as the rest of
+ * this allowlist, so `www.anrdoezrs.net` passes and nothing else
+ * under these names does.
+ *
+ * This does NOT make any CJ click live: CJ_PSA_APPROVED stays
+ * false, is_public_live stays false, no CJ offer is rendered, and
+ * the live --probe confirmation of the real linkCode click-URL
+ * shape (M-21, owner step) is still pending. The allowlist change
+ * only means a genuine CJ tracking URL will no longer be refused
+ * by /go and the geo-click beacon when CJ does go live.
+ */
+export const CJ_TRACKING_HOSTS: readonly string[] = [
+  'anrdoezrs.net',
+  'dpbolvw.net',
+  'jdoqocy.com',
+  'tkqlhce.com',
+  'kqzyfj.com',
+];
+
+const CJ_TRACKING_HOST_SET = new Set(CJ_TRACKING_HOSTS);
+
+/** True only for an exact CJ tracking host (www. stripped). */
+export function isCjTrackingHost(hostname: string): boolean {
+  return CJ_TRACKING_HOST_SET.has(hostname.toLowerCase().replace(/^www\./, ''));
+}
+
+/**
  * Whether a hostname may be affiliate-transformed by the batch
  * transform endpoint (Step B, client-rendered store links).
  * Allowed: the big-retailer families (Amazon, Best Buy, eBay,
  * AliExpress) OR any hostname in the stores directory (the caller
- * passes the directory's websiteUrl hosts). Anything else returns
+ * passes the directory's websiteUrl hosts) OR a CJ tracking host
+ * (M-10 — see CJ_TRACKING_HOSTS above). Anything else returns
  * false, so the endpoint can never become an open redirector or a
  * wrapper for arbitrary URLs. `www.` is ignored on both sides.
  */
 export function isTransformableHost(hostname: string, knownHosts: Set<string>): boolean {
   const bare = hostname.toLowerCase().replace(/^www\./, '');
+  if (isCjTrackingHost(bare)) return true;
   // Same tight host shapes as isAmazonHostname: a loose
   // amazon.<anything>.<anything> pattern would also match phishing
   // hosts such as amazon.evil.com (caught by an allowlist test).
@@ -249,7 +290,7 @@ export function isTransformableHost(hostname: string, knownHosts: Set<string>): 
  * host validation. A click is trackable when its host is
  * transformable (same allowlist as the transform endpoint: the big
  * retailer families plus the stores directory, passed in by the
- * caller) OR when it is the Skimlinks redirect host
+ * caller, plus the CJ tracking hosts — see CJ_TRACKING_HOSTS) OR when it is the Skimlinks redirect host
  * `go.skimresources.com`: a Skimlinks-wrapped link is a legitimate
  * beacon target once Skimlinks is configured, and without this host
  * in the list real clicks would be dropped. Anything else is a

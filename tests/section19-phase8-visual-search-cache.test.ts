@@ -92,6 +92,42 @@ describe('visual-search Lens cache (§12 #11)', () => {
     expect(fetchCalls).toBe(1);
   });
 
+  it('repeated misses never disagree with the cached fetchedAt (WS3 single-timestamp stress)', async () => {
+    // Phase 5 WS3: the old code stamped fetchedAt twice (once in
+    // the caller, once inside visualCacheSet), so a miss/hit pair
+    // could disagree by 1 ms. The fix stamps once inside
+    // visualCacheSet and returns that value, so agreement holds
+    // by construction — this loop (50 fresh miss+hit pairs) makes
+    // a straddle near-certain under the old code and impossible
+    // under the new one. SerpAPI budget is 5/instance, so it is
+    // reset per iteration; the cache is NOT cleared (the hit
+    // must come from the entry the miss stored).
+    setEnvKey('serpApiKey', 'test-serpapi-key');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            visual_matches: [
+              { title: 'Stress Phone', source: 'Test Store', link: 'https://example.com/p', thumbnail: null },
+            ],
+          }),
+        };
+      })
+    );
+    for (let i = 0; i < 50; i++) {
+      resetAiUsage();
+      const first = await searchVisualByImageUrlWithMeta(`https://8.8.8.8/stress-${i}.jpg`);
+      expect(first.fromCache).toBe(false);
+      expect(first.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      const second = await searchVisualByImageUrlWithMeta(`https://8.8.8.8/stress-${i}.jpg`);
+      expect(second.fromCache).toBe(true);
+      expect(second.fetchedAt).toBe(first.fetchedAt);
+    }
+  });
+
   it('a different image URL misses the cache and fetches again', async () => {
     setEnvKey('serpApiKey', 'test-serpapi-key');
     let fetchCalls = 0;

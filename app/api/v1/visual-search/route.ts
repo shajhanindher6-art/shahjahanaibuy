@@ -57,6 +57,7 @@ import { EXCLUDED_SLUGS } from '@/lib/public-products';
 import { reportAiProviderHealth } from '@/services/ai-engine/health-report';
 // Section 19, Phase 1 (§12 #7) — tightened anon cap (10 → 5/min).
 import { VISUAL_SEARCH_ANON_PER_MIN } from '@/services/ai-engine/usage';
+import { validateBody, visualSearchSchema } from '@/lib/api/validation';
 
 // Section 19, Phase 1 (§12 #10) — expensive inline AI work runs under
 // maxDuration 60 (matching the 5 cron routes), not the platform default.
@@ -184,9 +185,18 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const imageUrl = typeof body?.imageUrl === 'string' ? body.imageUrl.trim() : '';
-    const captionInput = typeof body?.caption === 'string' ? body.caption.trim() : '';
-    const rawLimit = typeof body?.limit === 'number' ? body.limit : DEFAULT_LIMIT;
+    // M-30 (Cycle 2) — schema gate (was hand-rolled). A non-number
+    // or non-integer `limit` now 400s instead of being silently
+    // replaced by the default; the route's own clamping below
+    // (1–MAX_LIMIT) is unchanged.
+    const validation = validateBody(visualSearchSchema, body ?? {});
+    if (!validation.success) {
+      const firstError = Object.values(validation.errors).flat()[0];
+      return badRequest(firstError ?? 'Invalid request body');
+    }
+    const imageUrl = typeof validation.data.imageUrl === 'string' ? validation.data.imageUrl.trim() : '';
+    const captionInput = typeof validation.data.caption === 'string' ? validation.data.caption.trim() : '';
+    const rawLimit = typeof validation.data.limit === 'number' ? validation.data.limit : DEFAULT_LIMIT;
     const limit = Math.min(Math.max(Math.floor(rawLimit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
 
     if (!imageUrl && !captionInput) {

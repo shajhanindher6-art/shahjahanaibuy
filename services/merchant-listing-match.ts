@@ -27,9 +27,11 @@
  *   listing row (used by the eBay refresh path too). The reader
  *   returns null — never a guessed number — when the columns do
  *   not exist yet.
- * - `getRealListingCoverage`: honest reporting — total rows,
- *   real listings, search-URL-only rows, and the share. Today
- *   that reads 0/20 real; the function reports it as such.
+ * - `getRealListingCoverage`: honest reporting — total live
+ *   rows, real listings, search-URL-only rows, the share, and
+ *   (separate bucket) live rows whose product_id matches no live
+ *   product. Today that reads 0/20 real; the function reports
+ *   it as such.
  */
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
@@ -257,7 +259,46 @@ export interface AttachMerchantListingResult {
   merchantProductId?: string;
   /** True when the confidence columns did not exist (row attached, confidence unwritten). */
   confidenceNotStored?: boolean;
+  /** True when the 045 verification columns did not exist (row attached, stamp unreset). */
+  verificationResetNotStored?: boolean;
   errors: string[];
+}
+
+/**
+ * Phase 4 (security, M3) — reset a listing row's verification
+ * stamp after a MANUAL attach changed its price or URL. A manual
+ * attach is not a fetch: the row's previous 'verified' stamp
+ * referred to the OLD price/URL, and the next gate run would see
+ * a freshly-touched, valid-URL, valid-SKU listing at a manually
+ * entered price and stamp the rollup verified. Resetting
+ * `last_synced_at` to null also stops the H1 misfire (the gate
+ * reads the fetch time, never the write time). Best-effort and
+ * never throwing — a 42703 (migration 045 unapplied) means the
+ * columns do not exist yet, so there is no stamp to reset.
+ */
+export async function resetListingVerification(
+  supabase: AnySupabaseClient,
+  merchantProductId: string
+): Promise<{ written: boolean; columnsMissing: boolean }> {
+  try {
+    const { error } = await supabase
+      .from('merchant_products')
+      .update({
+        price_verification_status: 'unverified',
+        price_verified_at: null,
+        last_synced_at: null,
+      })
+      .eq('id', merchantProductId);
+    if (error) {
+      if (isUndefinedColumnError(error)) return { written: false, columnsMissing: true };
+      logger.warn('resetListingVerification: update failed', { error: error.message });
+      return { written: false, columnsMissing: false };
+    }
+    return { written: true, columnsMissing: false };
+  } catch (err) {
+    logger.warn('resetListingVerification: unexpected failure', { error: String(err) });
+    return { written: false, columnsMissing: false };
+  }
 }
 
 /**
@@ -315,6 +356,7 @@ export async function attachMerchantListing(
       ...(input.currencyId ? { currency_id: input.currencyId } : {}),
     };
     let merchantProductId: string | undefined;
+    let hadExistingRow = false;
     if (existing) {
       const { error } = await supabase
         .from('merchant_products')
@@ -322,6 +364,7 @@ export async function attachMerchantListing(
         .eq('id', (existing as { id: string }).id);
       if (error) return { ok: false, errors: [`Failed to update merchant listing: ${error.message}`] };
       merchantProductId = (existing as { id: string }).id;
+      hadExistingRow = true;
     } else {
       const { data, error } = await supabase
         .from('merchant_products')
@@ -343,10 +386,19 @@ export async function attachMerchantListing(
       1,
       'manual'
     );
+    // Phase 4 (security, M3): an attach onto an EXISTING row
+    // changed its price/URL by hand — its previous verification
+    // stamp is void. Reset it (best-effort; a 42703 means the
+    // columns do not exist yet). A brand-new row carries the
+    // 'unverified' default, so it needs no reset.
+    const verificationReset = hadExistingRow
+      ? await resetListingVerification(supabase, merchantProductId)
+      : { written: true, columnsMissing: false };
     return {
       ok: true,
       merchantProductId,
       confidenceNotStored: confidence.columnsMissing,
+      verificationResetNotStored: verificationReset.columnsMissing,
       errors: [],
     };
   } catch (err) {
@@ -356,12 +408,23 @@ export async function attachMerchantListing(
 }
 
 export interface RealListingCoverage {
-  /** merchant_products rows read (0 when the table is missing). */
+  /** Live (not soft-deleted) merchant_products rows read (0 when the table is missing). */
   totalRows: number;
   /** Rows with a merchant SKU AND a real listing URL. */
   realListings: number;
   /** Rows that are search URLs (or SKU-less) — never "matched". */
   searchUrlOnly: number;
+  /**
+   * Live rows whose `product_id` matches no live `products`
+   * row — reported as a SEPARATE bucket, never subtracted from
+   * `totalRows` / `realListings` / `searchUrlOnly`, so the admin
+   * totals keep their existing meaning (an orphan row with a
+   * real URL + SKU still counts in `realListings` by shape).
+   * `null` when the products read failed — unknown, never
+   * guessed. Excluding orphans from `realListings` is an owner
+   * decision, not taken here.
+   */
+  orphanRows: number | null;
   /** Share of rows that are real listings (null when totalRows is 0). */
   realShare: number | null;
   /** True when the merchant_products table could not be read. */
@@ -371,8 +434,10 @@ export interface RealListingCoverage {
 /**
  * Honest listing coverage (F-P1-21 reporting). Counts real
  * listings — SKU present AND URL a real listing URL — against
- * all merchant rows. Live today this is 0/20 real; the function
- * reports exactly that, never as "matched".
+ * all LIVE merchant rows (soft-deleted rows excluded). Live
+ * today this is 0/20 real; the function reports exactly that,
+ * never as "matched". Orphan rows are reported in the separate
+ * `orphanRows` bucket; they do not change the other totals.
  */
 export async function getRealListingCoverage(
   supabase: AnySupabaseClient
@@ -380,29 +445,55 @@ export async function getRealListingCoverage(
   try {
     const { data, error } = await supabase
       .from('merchant_products')
-      .select('url, merchant_sku, merchant_id')
+      .select('url, merchant_sku, merchant_id, product_id')
+      .is('deleted_at', null)
       .limit(5000);
     if (error) {
       if (isMissingTableError(error)) {
-        return { totalRows: 0, realListings: 0, searchUrlOnly: 0, realShare: null, tableMissing: true };
+        return { totalRows: 0, realListings: 0, searchUrlOnly: 0, orphanRows: null, realShare: null, tableMissing: true };
       }
       logger.warn('getRealListingCoverage: read failed', { error: error.message });
-      return { totalRows: 0, realListings: 0, searchUrlOnly: 0, realShare: null, tableMissing: true };
+      return { totalRows: 0, realListings: 0, searchUrlOnly: 0, orphanRows: null, realShare: null, tableMissing: true };
     }
-    const rows = (data ?? []) as Array<{ url: string | null; merchant_sku: string | null }>;
+    const rows = (data ?? []) as Array<{ url: string | null; merchant_sku: string | null; product_id?: string | null }>;
     let real = 0;
     for (const row of rows) {
       if (row.merchant_sku && row.url && isRealListingUrl(row.url)) real += 1;
+    }
+    // Separate orphan bucket: live rows whose product_id matches
+    // no LIVE product. The products read failing must not poison
+    // the coverage numbers that already existed — the bucket
+    // reports null (unknown) instead, never a guessed count.
+    let orphanRows: number | null = null;
+    try {
+      const { data: productRows, error: productError } = (await supabase
+        .from('products')
+        .select('id')
+        .is('deleted_at', null)
+        .limit(5000)) as unknown as {
+        data: Array<{ id: string }> | null;
+        error: { code?: string; message: string } | null;
+      };
+      if (!productError && productRows) {
+        const liveIds = new Set(productRows.map((p) => p.id));
+        orphanRows = rows.filter((row) => !liveIds.has(row.product_id ?? '')).length;
+      }
+    } catch (err) {
+      logger.warn('getRealListingCoverage: products read failed, orphan bucket unknown', {
+        error: String(err),
+      });
+      orphanRows = null;
     }
     return {
       totalRows: rows.length,
       realListings: real,
       searchUrlOnly: rows.length - real,
+      orphanRows,
       realShare: rows.length > 0 ? real / rows.length : null,
       tableMissing: false,
     };
   } catch (err) {
     logger.warn('getRealListingCoverage: unexpected failure', { error: String(err) });
-    return { totalRows: 0, realListings: 0, searchUrlOnly: 0, realShare: null, tableMissing: true };
+    return { totalRows: 0, realListings: 0, searchUrlOnly: 0, orphanRows: null, realShare: null, tableMissing: true };
   }
 }

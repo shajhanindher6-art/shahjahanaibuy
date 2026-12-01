@@ -104,6 +104,10 @@ import { writeListingMatchConfidenceByProduct } from './merchant-listing-match';
 import { recordProviderHealthAttempt } from './provider-health';
 import { matchListingToVariant } from './pipeline/variants';
 import { markProductVerified } from './price-verification';
+import {
+  assertProductExists,
+  logRejectedOrphanListing,
+} from './merchant-integrity';
 
 type FetchFn = typeof fetch;
 
@@ -145,6 +149,17 @@ export interface EbayRefreshProductResult {
   price?: number;
   currency?: string;
   /**
+   * Cycle 3 (M-66): the verification stamp's failure reason for
+   * this product, when `markProductVerified` refused or failed
+   * after the price row was written. Absent when the stamp
+   * succeeded (or never ran — skipped/failed outcomes). The
+   * price is live-checked either way; only the 'verified' stamp
+   * is missing, and the run result counts it separately
+   * (see `EbayRefreshResult.verificationFailures`) instead of
+   * reporting the product as verified.
+   */
+  verificationError?: string;
+  /**
    * FINAL 100% (F-P1-12): the scored match behind this outcome
    * (0–1 over the available legs), or null when no listing was
    * scored / matched. Never a guessed number.
@@ -177,6 +192,19 @@ export interface EbayRefreshResult {
   skippedUnknownCurrencyCurrencies: string[];
   failed: number;
   budgetExhausted: boolean;
+  /**
+   * Cycle 3 (M-66): products whose live price was written but
+   * whose verification stamp failed (gate refusal, missing
+   * columns, or a failed stamp update). The price row is real;
+   * only the 'verified' stamp is missing. Counted separately
+   * from `failed` so the run never reports a live-checked
+   * product as failed, and never reports it as verified either
+   * — the per-product reason rides `verificationError` on the
+   * product entry. The intake-approve path already surfaces its
+   * gate outcomes per product (app/api/v1/admin/intake/route.ts);
+   * this is the refresh chain's equivalent.
+   */
+  verificationFailures: number;
   /**
    * Sections 21–25, Stage D — budget units refunded this run
    * for calls that ultimately failed (see `refreshOneProduct`).
@@ -244,6 +272,7 @@ const ZERO_RESULT: EbayRefreshResult = {
   skippedUnknownCurrencyCurrencies: [],
   failed: 0,
   budgetExhausted: false,
+  verificationFailures: 0,
   budgetRefunded: 0,
   historyNote: EBAY_PRICE_HISTORY_NOTE,
   products: [],
@@ -320,22 +349,30 @@ function isUndefinedColumnError(error: unknown): boolean {
 }
 
 /**
- * Section 20, §12 #25 — the verification stamp for a live-checked
+ * Section 20, §12 #25 — the provenance stamp for a live-checked
  * eBay row (migration 045 columns on merchant_products). A row
- * written by a real Browse check reads 'verified' /
- * 'ebay-browse-api' with the check time — never the
- * 'unverified' / 'manual-intake' defaults a pre-045 row carries.
+ * written by a real Browse check records its source
+ * ('ebay-browse-api') and its sync time — never the 'unverified'
+ * / 'manual-intake' defaults a pre-045 row carries.
+ *
+ * Phase 4 (security, H5): the stamp is 'unverified' with no
+ * verified_at. The fetch is real, but verification is the gate's
+ * job: `markProductVerified` (called after this write) confers
+ * 'verified' on this row as well as the products rollup, only
+ * after every required leg passes. Stamping 'verified' here let
+ * a gate-refused product display as verified, because the public
+ * read path surfaces the ROW's status.
  */
 function ebayVerificationStamp(nowIso: string): {
-  price_verification_status: 'verified';
+  price_verification_status: 'unverified';
   price_source: 'ebay-browse-api';
-  price_verified_at: string;
+  price_verified_at: null;
   last_synced_at: string;
 } {
   return {
-    price_verification_status: 'verified',
+    price_verification_status: 'unverified',
     price_source: 'ebay-browse-api',
-    price_verified_at: nowIso,
+    price_verified_at: null,
     last_synced_at: nowIso,
   };
 }
@@ -531,7 +568,7 @@ async function refreshOneProduct(
     extra?: Partial<
       Pick<
         EbayRefreshProductResult,
-        'matchConfidence' | 'matchedBy' | 'matchReviewRequired' | 'variantId' | 'variantMatchedBy'
+        'matchConfidence' | 'matchedBy' | 'matchReviewRequired' | 'variantId' | 'variantMatchedBy' | 'verificationError'
       >
     >
   ): EbayProductOutcome => {
@@ -702,7 +739,25 @@ async function refreshOneProduct(
     // Best-effort only: variant matching never fails the product match.
   }
 
-  const currency = (match.currency ?? 'USD').toUpperCase();
+  // Phase 4 (security, H4): a listing with NO currency is
+  // skipped, never defaulted to USD. The old
+  // `(match.currency ?? 'USD')` let a currency-less eBay row be
+  // recorded — and stamped verified — as dollars. The skip is
+  // explicit: the unknown code is recorded on the per-product
+  // entry AND in the run-level list, so the admin sees what
+  // was skipped. The listing is never recorded as USD.
+  const rawCurrency =
+    typeof match.currency === 'string' && match.currency.trim() !== ''
+      ? match.currency.trim()
+      : null;
+  if (rawCurrency === null) {
+    result.skippedUnknownCurrency += 1;
+    logger.warn('refreshEbayPrices: no currency on eBay listing', {
+      productId: product.id,
+    });
+    return push('skipped-unknown-currency');
+  }
+  const currency = rawCurrency.toUpperCase();
   const currencyId = currencyIdByCode.get(currency);
   if (!currencyId) {
     result.skippedUnknownCurrency += 1;
@@ -720,8 +775,55 @@ async function refreshOneProduct(
     return push('skipped-unknown-currency', undefined, currency);
   }
 
+  // Phase 4 (security, H4): a $0 (or negative / non-finite)
+  // price is a failed fetch, never a verified listing. A free /
+  // placeholder eBay listing must not display as a verified $0
+  // price.
   const price = match.price as number;
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    result.failed += 1;
+    logger.warn('refreshEbayPrices: non-positive price on eBay listing', {
+      productId: product.id,
+      price: match.price,
+    });
+    return push('failed');
+  }
   const nowIso = new Date().toISOString();
+
+  // Phase 2 (orphan prevention, 2026-11-24): product-existence
+  // re-check before the listing write. The product was read from
+  // `products` at the start of this run, so a missing row here
+  // means it vanished mid-run (concurrent/out-of-band delete) —
+  // with the live product FK missing, the insert below would
+  // otherwise succeed and strand a dangling row. Loud failure:
+  // the product counts as failed (never a silent skip), the
+  // rejection is logged AND written to `audit_logs`, and nothing
+  // is written. markProductRefreshFailed is deliberately NOT
+  // called — there is no product row left to mark.
+  const productCheck = await assertProductExists(supabase, product.id);
+  if (!productCheck.exists) {
+    const reason =
+      `eBay refresh refused: product "${product.slug}" no longer exists` +
+      (productCheck.error ? ` (product lookup failed: ${productCheck.error})` : '') +
+      ' — no merchant listing written.';
+    result.failed += 1;
+    logger.warn('refreshEbayPrices: product vanished before merchant write', {
+      productId: product.id,
+      error: productCheck.error ?? 'product not found',
+    });
+    logApiError(new Error(reason), {
+      route: 'ebay-refresh',
+      status: 500,
+      context: { productId: product.id, operation: 'product-existence-check' },
+    });
+    await logRejectedOrphanListing(supabase, {
+      productId: product.id,
+      merchantId: ebayMerchantId,
+      source: 'ebay-browse-api',
+      reason,
+    });
+    return push('failed');
+  }
 
   // One eBay row per product: the latest live check wins. NO
   // price_history row is written here — a single snapshot of an
@@ -746,6 +848,11 @@ async function refreshOneProduct(
         availability: 'in_stock',
         in_stock: true,
         updated_at: nowIso,
+        // Phase 3 (gate wiring): the observation time is recorded
+        // explicitly, never left to the DB default — the
+        // verification gate reads last_synced_at/updated_at as the
+        // price's observation time.
+        last_synced_at: nowIso,
         ...(withStamp ? ebayVerificationStamp(nowIso) : {}),
       };
       const res = await supabase
@@ -789,6 +896,13 @@ async function refreshOneProduct(
         merchant_sku: match.itemId,
         availability: 'in_stock',
         in_stock: true,
+        // Phase 3 (gate wiring): the observation time is recorded
+        // explicitly on insert, never left to the DB default — the
+        // verification gate reads updated_at as the price's
+        // observation time, and an insert without it would fail
+        // the current-price leg.
+        updated_at: nowIso,
+        last_synced_at: nowIso,
         ...(withStamp ? ebayVerificationStamp(nowIso) : {}),
       };
       const res = await supabase.from('merchant_products').insert(row);
@@ -841,13 +955,40 @@ async function refreshOneProduct(
   // matched live listing (this code runs only after the upsert
   // above succeeded). Best-effort: 045 unapplied reports
   // columnsMissing, never fails the product.
+  //
+  // Cycle 3 (M-66): the stamp result is CHECKED, not swallowed.
+  // A refused/failed stamp used to vanish inside this try/catch,
+  // so a run reported success while no product was stamped
+  // verified. The failure is now counted on the run result and
+  // attached to the product entry — the price row stays live
+  // (the check was real), but the product is never reported as
+  // verified when the stamp did not land.
+  let verificationError: string | undefined;
   try {
-    await markProductVerified(supabase, product.id, {
+    const stamp = await markProductVerified(supabase, product.id, {
       source: 'ebay-browse-api',
       verifiedAt: nowIso,
     });
-  } catch {
-    // Verification bookkeeping must never fail the product.
+    if (!stamp.updated) {
+      verificationError =
+        stamp.columnsMissing
+          ? 'Verification stamp not recorded: migration 045 columns are missing'
+          : (stamp.error ?? 'Verification stamp failed');
+      result.verificationFailures += 1;
+      logger.warn('refreshEbayPrices: verification stamp failed', {
+        productId: product.id,
+        reason: verificationError,
+      });
+    }
+  } catch (err) {
+    // Verification bookkeeping must never fail the product — but
+    // a stamp that threw is a failed stamp, not a silent one.
+    verificationError = `Verification stamp failed: ${String(err)}`;
+    result.verificationFailures += 1;
+    logger.warn('refreshEbayPrices: verification stamp threw', {
+      productId: product.id,
+      error: String(err),
+    });
   }
   // Sections 21–25, Stage D — a real provider response was
   // validated and saved (the merchant row above), so this is a
@@ -879,5 +1020,6 @@ async function refreshOneProduct(
   return push(existing ? 'updated' : 'inserted', price, currency, {
     ...matchInfo,
     ...(variantId ? { variantId, variantMatchedBy } : {}),
+    ...(verificationError ? { verificationError } : {}),
   });
 }

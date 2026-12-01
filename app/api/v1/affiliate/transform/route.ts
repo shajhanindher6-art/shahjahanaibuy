@@ -31,6 +31,7 @@ import {
   resolveGeoCountry,
 } from '@/services/affiliate-geo';
 import { LOCAL_STORES, GLOBAL_STORES } from '@/lib/stores';
+import { validateBody, affiliateTransformSchema } from '@/lib/api/validation';
 
 const MAX_URLS = 20;
 const MAX_URL_LEN = 2048;
@@ -69,7 +70,16 @@ export async function POST(request: NextRequest) {
 
 async function transformAffiliateUrls(request: NextRequest) {
   const body: unknown = await request.json().catch(() => null);
-  const urls = (body ?? {}) as Record<string, unknown>;
+  // M-30 (Cycle 2) — schema gate (was hand-rolled). A non-string
+  // entry now 400s instead of returning null per entry; both
+  // in-repo callers send string arrays only, and the route's own
+  // 1–20 count check below keeps its message.
+  const validation = validateBody(affiliateTransformSchema, body ?? {});
+  if (!validation.success) {
+    const firstError = Object.values(validation.errors).flat()[0];
+    return badRequest(firstError ?? 'Invalid request body');
+  }
+  const urls = validation.data;
   const list = urls.urls;
   if (!Array.isArray(list) || list.length === 0 || list.length > MAX_URLS) {
     return badRequest('urls must be a non-empty array of at most 20 URLs');

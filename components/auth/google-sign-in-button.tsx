@@ -2,6 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { env } from '@/lib/config/env';
 
 /**
  * Shared Google sign-in button (Section 18, item 62 / audit §1 #77).
@@ -19,6 +20,12 @@ export function GoogleSignInButton({
   onClick: () => void;
   loading?: boolean;
 }) {
+  // Gated here (not in features/auth/auth-provider.tsx, which
+  // Agent A owns): when NEXT_PUBLIC_ENABLE_GOOGLE_AUTH is false
+  // the button renders nothing, so no Google path is offered.
+  // Default is enabled, so behaviour is unchanged unless the
+  // owner turns the flag off.
+  if (!env.enableGoogleAuth) return null;
   return (
     <Button variant="outline" className="w-full" onClick={onClick} disabled={loading}>
       {loading ? (

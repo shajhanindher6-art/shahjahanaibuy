@@ -11,6 +11,7 @@
 
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { headers } from 'next/headers';
 import type { Metadata } from 'next';
 import { Award, BadgeCheck, Store } from 'lucide-react';
 import { SiteHeader } from '@/components/layout/site-header';
@@ -35,14 +36,14 @@ export async function generateMetadata({
   const supabase = await createSupabaseServerClient();
   const creator = await getCreatorBySlug(supabase, params.slug);
   if (!creator) {
-    return { title: 'Creator not found — SmartBuy AI' };
+    return { title: 'Creator not found' };
   }
   const title = `${creator.displayName ?? 'Creator'} — SmartBuy AI`;
   const description =
     creator.bio ??
     `A creator storefront on SmartBuy AI with ${creator.verifiedDeals} verified deal${creator.verifiedDeals !== 1 ? 's' : ''}.`;
   return {
-    title,
+    title: creator.displayName ?? 'Creator',
     description,
     alternates: {
       canonical: `${appConfig.url}/creators/${creator.slug}`,
@@ -67,6 +68,8 @@ export default async function CreatorStorefrontPage({
 }: {
   params: { slug: string };
 }) {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const supabase = await createSupabaseServerClient();
   const creator = await getCreatorBySlug(supabase, params.slug);
   if (!creator) notFound();
@@ -78,6 +81,7 @@ export default async function CreatorStorefrontPage({
           storefront (display name, own bio, storefront URL). */}
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(buildCreatorPersonJsonLd(appConfig.url, creator)),
         }}
@@ -147,7 +151,7 @@ export default async function CreatorStorefrontPage({
                     <a
                       href={deal.sourceUrl}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="nofollow sponsored noopener noreferrer"
                       className="mt-2 inline-block text-sm font-medium text-blue-600 hover:underline"
                     >
                       View deal

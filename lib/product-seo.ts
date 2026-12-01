@@ -23,6 +23,7 @@ import {
   getFreshnessStatus,
   STALE_PRICE_DAYS,
 } from '@/lib/price-freshness';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import {
   buildBreadcrumbJsonLd,
   toJsonLdGraph,
@@ -54,8 +55,28 @@ export interface ProductSeoData {
    * score; kept optional so older literals keep compiling.
    */
   confidenceScore?: number;
-  /** Cheapest recorded merchant price, or null when no priced listing exists. */
+  /**
+   * H-06 Task 2 — cheapest recorded merchant price, or null when
+   * no priced listing exists. Now SINGLE-CURRENCY ONLY: the price
+   * of the product's one per-currency entry, and ONLY when that
+   * entry's currency is recorded (not assumed) — see
+   * lib/product-seo-server.ts. A product priced in several
+   * currencies, or only in an unrecorded currency, has
+   * lowestPrice null HERE (its real prices still render on the
+   * product page itself); the meta description and the JSON-LD
+   * Offer then omit the price instead of quoting a guessed one.
+   */
   lowestPrice: number | null;
+  /**
+   * H-06 Task 2 — the recorded currency of `lowestPrice` (3-letter
+   * code), or null when there is no single recorded-currency price
+   * (mixed currencies, assumed currency, or no price). The JSON-LD
+   * Offer's `priceCurrency` is exactly this — never a hardcoded
+   * 'USD' fallback.
+   */
+  priceCurrency?: string | null;
+  /** True when the product's (single) price currency was assumed, not recorded. */
+  priceCurrencyAssumed?: boolean;
   /**
    * Recorded `products.data_freshness` — when this product's prices
    * were last checked (Section 15 P1-11: the product page renders
@@ -84,6 +105,15 @@ export interface ProductSeoData {
   priceValidUntil: string | null;
   /** True when any listing is in stock; null when no listings exist. */
   inStock: boolean | null;
+  /**
+   * SEO Batch 2 (M-01): distinct merchants with a recorded listing
+   * for this product (0 when there are no listings). Optional so
+   * older ProductSeoData literals keep compiling; populated by
+   * getProductSeo from the merchant listings it already fetches.
+   * The meta description quotes this count — never a guessed
+   * retailer number — and omits the clause entirely when 0.
+   */
+  retailerCount?: number;
   averageRating: number;
   reviewCount: number;
   /**
@@ -125,13 +155,89 @@ export function toInitialProduct(seo: ProductSeoData): ProductInitialData {
   };
 }
 
+/**
+ * SEO Batch 2 (M-01) — meta descriptions are built from recorded
+ * facts only, never invented copy. The recorded product description
+ * is the base (or a generic fallback when none is recorded); extra
+ * sentences are appended only when the fact behind them is known:
+ * - a lowest price is quoted ONLY when priceValidUntil is set.
+ *   getProductSeo derives that date from the recorded freshness at
+ *   request time and leaves it null when the price is stale or its
+ *   age is unknown — the same gate as the JSON-LD offers block —
+ *   so a stale price can never be quoted here as current;
+ * - the retailer count comes from retailerCount (distinct merchants
+ *   with a recorded listing), never a guessed number;
+ * - a rating is quoted only with ≥1 real review.
+ * An extra sentence is kept only while the whole description still
+ * fits the ~160-character display budget; a long recorded
+ * description is returned as-is rather than truncated mid-word.
+ * With no known facts the thin recorded description is returned
+ * unchanged — honest, not padded with invented differentiators.
+ */
+const META_DESCRIPTION_MAX_LENGTH = 160;
+
+/**
+ * H-06 Task 2 — format a price in its ACTUAL recorded currency
+ * (never USD unconditionally). Callers must only pass a currency
+ * that was recorded, not assumed; an invalid code falls back to
+ * "<CODE> <amount>" rather than guessing USD.
+ */
+function formatPriceInCurrency(price: number, currencyCode: string): string {
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: currencyCode,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(price);
+  } catch {
+    return `${currencyCode} ${price.toFixed(2)}`;
+  }
+}
+
 export function buildProductDescription(seo: ProductSeoData): string {
-  if (seo.description) return seo.description;
-  const brand = seo.brand ? ` by ${seo.brand}` : '';
-  return (
-    `${seo.name}${brand} — compare prices across retailers, track ` +
-    `price history and check the deal score on SmartBuy AI.`
-  );
+  const hasRecordedDescription = Boolean(seo.description?.trim());
+  const retailerPhrase =
+    typeof seo.retailerCount === 'number' && seo.retailerCount > 0
+      ? `${seo.retailerCount} ${seo.retailerCount === 1 ? 'retailer' : 'retailers'}`
+      : null;
+  const base = hasRecordedDescription
+    ? seo.description!.trim()
+    : `${seo.name}${seo.brand ? ` by ${seo.brand}` : ''} — compare prices across ${
+        retailerPhrase ?? 'retailers'
+      }, track price history and check the deal score on SmartBuy AI.`;
+  const extras: string[] = [];
+  // Fresh price only (see the gate note above), and only when
+  // the price's currency is actually recorded — a price in an
+  // assumed or mixed currency is never quoted as "From $…".
+  if (
+    seo.lowestPrice !== null &&
+    seo.priceValidUntil !== null &&
+    seo.priceCurrency &&
+    !seo.priceCurrencyAssumed
+  ) {
+    extras.push(`From ${formatPriceInCurrency(seo.lowestPrice, seo.priceCurrency)}.`);
+  }
+  // Retailer count — only when the description is recorded (the
+  // fallback already carries the count, baked in above).
+  if (hasRecordedDescription && retailerPhrase) {
+    extras.push(`Compare prices across ${retailerPhrase}.`);
+  }
+  if (seo.reviewCount > 0) {
+    extras.push(
+      `Rated ${seo.averageRating} out of 5 from ${seo.reviewCount} ${
+        seo.reviewCount === 1 ? 'review' : 'reviews'
+      }.`
+    );
+  }
+  let description = base;
+  for (const extra of extras) {
+    const candidate = `${description} ${extra}`;
+    if (candidate.length <= META_DESCRIPTION_MAX_LENGTH) {
+      description = candidate;
+    }
+  }
+  return description;
 }
 
 /**
@@ -149,10 +255,14 @@ export function buildProductMetadata(
   // unchecked) image exists; a KNOWN-broken image is never
   // advertised to crawlers, and no image means no og:image /
   // twitter:image tags at all (honest-empty).
+  // Phase 4 (Audit 3): the 'unchecked' case used to pass with NO
+  // URL validation at all — an http:/IP-literal stored URL was
+  // advertised to crawlers. The render gate now applies here too.
   const socialImageUrl =
     seo.imageUrl &&
     seo.imageVerificationStatus !== 'unreachable' &&
-    seo.imageVerificationStatus !== 'invalid'
+    seo.imageVerificationStatus !== 'invalid' &&
+    isRenderableImageUrl(seo.imageUrl)
       ? seo.imageUrl
       : null;
   return {
@@ -163,6 +273,12 @@ export function buildProductMetadata(
       title: ogTitle,
       description,
       url,
+      // SEO Batch 2 (L-10, NO-CHANGE): 'product' would be the
+      // correct Open Graph type here, but Next 13.5.9's Metadata
+      // type rejects it — its openGraph.type union has no 'product'
+      // member (tsc TS2322, proven by attempting the change), so
+      // emitting it needs a type-unsafe cast. 'website' stays until
+      // a Next.js upgrade widens the union; revisit then.
       type: 'website',
       locale: 'en_US',
       images: socialImageUrl
@@ -228,7 +344,19 @@ export function buildProductJsonLd(
   // suppresses the offer exactly like stale age does.
   const freshness = getFreshnessStatus(seo.dataFreshness, now);
   const offerStale = freshness.status !== 'fresh';
-  const showOffer = seo.lowestPrice !== null && !offerStale;
+  // H-06 Task 2 — the Offer is emitted ONLY when the product has
+  // exactly one currency entry AND its currency is recorded (not
+  // assumed). lib/product-seo-server.ts already folds that rule
+  // into `lowestPrice`/`priceCurrency` (null unless single +
+  // recorded), and the guard below re-checks it so a hand-built
+  // ProductSeoData can never smuggle a guessed currency in:
+  // unknown currency (assumed) or mixed currencies SUPPRESS the
+  // Offer entirely — no `priceCurrency: 'USD'` fallback, no
+  // guessed currency. The freshness gate is otherwise unchanged
+  // (stale → no offer, as before).
+  const hasSingleRecordedCurrency =
+    seo.lowestPrice !== null && !!seo.priceCurrency && !seo.priceCurrencyAssumed;
+  const showOffer = hasSingleRecordedCurrency && !offerStale;
   const priceValidUntil =
     seo.priceValidUntil ?? deriveOfferPriceValidUntil(seo.dataFreshness, now);
   const product: Record<string, unknown> = {
@@ -237,7 +365,9 @@ export function buildProductJsonLd(
     description: seo.description ?? undefined,
     brand: seo.brand ? { '@type': 'Brand', name: seo.brand } : undefined,
     category: seo.category ?? undefined,
-    image: seo.imageUrl ?? undefined,
+    // Phase 4 (Audit 3): JSON-LD used to carry seo.imageUrl with
+    // NO gate at all. Same render gate as og:image above.
+    image: seo.imageUrl && isRenderableImageUrl(seo.imageUrl) ? seo.imageUrl : undefined,
     gtin: seo.gtin ?? undefined,
     url,
     offers:
@@ -245,7 +375,7 @@ export function buildProductJsonLd(
         ? {
             '@type': 'Offer',
             price: seo.lowestPrice,
-            priceCurrency: 'USD',
+            priceCurrency: seo.priceCurrency,
             url,
             ...(priceValidUntil ? { priceValidUntil } : {}),
             availability:

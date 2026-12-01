@@ -11,6 +11,17 @@ import {
 } from '@/services/error-log-admin';
 import type { AnySupabaseClient } from '@/lib/supabase/types';
 
+/**
+ * Task 12 (F6): the gated readers re-verify the caller via
+ * `profiles` (`.select(...).eq('id', adminUserId).single()`).
+ * The fake returns this admin row for that table so the assert
+ * passes; every other table keeps the configured `outcome`.
+ */
+const ADMIN_PROFILE_ROW = {
+  role_id: 'role-admin',
+  roles: { name: 'admin', permissions: ['*'] },
+};
+
 function fakeClient(
   outcome: { data: Array<Record<string, unknown>> | null; error: { code?: string; message?: string } | null }
 ): AnySupabaseClient {
@@ -19,8 +30,13 @@ function fakeClient(
     order: () => chain,
     limit: async () => outcome,
   };
+  const profilesChain = {
+    select: () => profilesChain,
+    eq: () => profilesChain,
+    single: async () => ({ data: ADMIN_PROFILE_ROW, error: null }),
+  };
   return {
-    from: () => chain,
+    from: (table: string) => (table === 'profiles' ? profilesChain : chain),
   } as unknown as AnySupabaseClient;
 }
 
@@ -57,7 +73,9 @@ describe('isAiErrorRow', () => {
 describe('getAiErrorBreakdown (§12 #73)', () => {
   it('missing table (048 unapplied) → tableMissing, never an empty chart', async () => {
     const result = await getAiErrorBreakdown(
-      fakeClient({ data: null, error: { code: '42P01', message: 'relation does not exist' } })
+      fakeClient({ data: null, error: { code: '42P01', message: 'relation does not exist' } }),
+      200,
+      { adminUserId: 'admin-1' }
     );
     expect(result.tableMissing).toBe(true);
     expect(result.total).toBe(0);
@@ -74,7 +92,9 @@ describe('getAiErrorBreakdown (§12 #73)', () => {
           aiRow({ id: '4', route: 'prices.refresh', level: 'error', meta: {} }),
         ],
         error: null,
-      })
+      }),
+      200,
+      { adminUserId: 'admin-1' }
     );
     expect(result.tableMissing).toBe(false);
     expect(result.total).toBe(3);
@@ -95,7 +115,9 @@ describe('getAiErrorBreakdown (§12 #73)', () => {
       fakeClient({
         data: [aiRow({ id: '9', route: 'prices.refresh', level: 'error', meta: {} })],
         error: null,
-      })
+      }),
+      200,
+      { adminUserId: 'admin-1' }
     );
     expect(result.tableMissing).toBe(false);
     expect(result.total).toBe(0);

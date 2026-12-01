@@ -57,12 +57,19 @@ import {
 import { validateLocalFirstQuery } from '@/services/local-first-search';
 import { loadCatalogContext } from '@/app/api/v1/admin/intake/route';
 import {
+  canonicalPreviewRowsHash,
+  issuePreviewToken,
+  recordPreviewBinding,
+  type IssuePreviewTokenResult,
+} from '@/services/intake-preview-binding';
+import {
   adminEbayPreviewSchema,
   invalidBodyResponse,
   validateBody,
 } from '@/lib/api/validation';
 
 import { logApiError } from '@/lib/api/error-logging';
+import { logger } from '@/lib/config/logger';
 export const dynamic = 'force-dynamic';
 
 const MAX_ITEMS = 10;
@@ -272,6 +279,73 @@ export async function POST(request: NextRequest) {
     { query, fetchedAt }
   );
 
+  // Phase 5, WS1 (C1) — server-side preview → approve binding.
+  // The token signs the EXACT rows just reviewed, the check time
+  // and the source; approve verifies it before any row may
+  // become verified. Without a signing secret (owner-gated
+  // INTAKE_PREVIEW_SIGNING_SECRET) no token is issued and the
+  // review response says so — approve then inserts UNVERIFIED
+  // rows only (fail-closed interim, see
+  // services/intake-preview-binding.ts).
+  const binding: IssuePreviewTokenResult = issuePreviewToken({
+    source: EBAY_INTAKE_SOURCE,
+    fetchedAt,
+    rows: reviewed.rows,
+  });
+
+  // Phase 5.5, Task D (C1) — record the binding row at issue
+  // time, so the approve step's atomic DB claim has a row to
+  // claim. The recorded hash/count come from the SAME inputs the
+  // token was issued over, so the recorded hash is exactly the
+  // issued hash. `fetchedAt` here is the token's signed check
+  // time: issuePreviewToken normalises it through
+  // resolveIntakeDataFreshness (new Date(time).toISOString()),
+  // and this value is already an ISO string from
+  // new Date().toISOString(), so the round-trip is exact.
+  // Dependency order: secret → bindings DDL → this wiring →
+  // approve test → migration 045. If the record fails, the token
+  // is NOT issued (fail closed — the preview returns without it,
+  // exactly as it does without a secret). Only the 8-char jti
+  // prefix is logged, never the token.
+  let previewTokenFields: Record<string, unknown>;
+  if (!binding.ok) {
+    previewTokenFields = {
+      previewBinding: {
+        status: 'unavailable-no-signing-secret',
+        reason: binding.reason,
+      },
+    };
+  } else {
+    const recorded = await recordPreviewBinding(service, {
+      jti: binding.jti,
+      source: EBAY_INTAKE_SOURCE,
+      fetchedAt,
+      expiresAt: binding.expiresAt,
+      rowsHash: canonicalPreviewRowsHash(reviewed.rows),
+      rowCount: reviewed.rows.length,
+      issuedBy: auth.userId,
+    });
+    if (!recorded.ok) {
+      logger.warn('admin.ebay.preview: binding record failed — token NOT issued', {
+        jti: binding.jti.slice(0, 8),
+        error: recorded.error,
+      });
+      previewTokenFields = {
+        previewBinding: {
+          status: 'binding-record-failed',
+          reason:
+            `Could not record the preview binding (${recorded.error}) — ` +
+            'approve would have no durable single-use record, so no token was issued',
+        },
+      };
+    } else {
+      previewTokenFields = {
+        previewToken: binding.token,
+        previewExpiresAt: binding.expiresAt,
+      };
+    }
+  }
+
   return apiSuccess({
     source: EBAY_INTAKE_SOURCE,
     configured: true,
@@ -284,6 +358,7 @@ export async function POST(request: NextRequest) {
     skippedItems: reviewed.skippedItems,
     unmatchedItems,
     provenance: reviewed.provenance,
+    ...previewTokenFields,
     priceNote:
       'Live eBay asking prices, checked just now. Approving inserts the product + one eBay merchant listing labelled "Live eBay asking price, checked <timestamp>" — no price history, no Deal Score, no alerts are ever created from them.',
   });

@@ -30,21 +30,21 @@
  */
 
 import type { AnySupabaseClient } from '@/lib/supabase/types';
-import { assertAdminServiceAccess } from '@/lib/admin-role';
+import { assertAdminServiceAccess, type AdminServiceOptions } from '@/lib/admin-role';
 
 /**
  * Sections 21–25, Stage G, G-P1-4 — defense-in-depth options.
  * Pass `adminUserId` (the already-authenticated user id) and the
  * READ services re-check the admin role before touching
- * `error_log`. Optional ONLY so existing unit tests without an
- * auth context keep compiling; every production caller passes it.
+ * `error_log`. Task 12 (F6/H-6): `adminUserId` is REQUIRED
+ * (shared type in lib/admin-role.ts) — a call without it no
+ * longer compiles, and a call with a non-admin id throws before
+ * touching the table.
  * The WRITER (`insertErrorLogRow`) takes no guard: it is called
  * from error paths all over the app, not from admin callers, and
  * it only ever inserts rows via the service-role client.
  */
-export interface AdminServiceOptions {
-  adminUserId?: string;
-}
+export type { AdminServiceOptions } from '@/lib/admin-role';
 
 const ERROR_LOG_TABLE = 'error_log';
 
@@ -123,11 +123,9 @@ export interface ListRecentErrorsResult {
 export async function listRecentErrors(
   supabase: AnySupabaseClient,
   limit = 20,
-  opts: AdminServiceOptions = {}
+  opts: AdminServiceOptions
 ): Promise<ListRecentErrorsResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data, error } = await supabase
       .from(ERROR_LOG_TABLE)
@@ -181,11 +179,9 @@ export interface ListRefreshFailuresResult {
 export async function listRefreshFailures(
   supabase: AnySupabaseClient,
   limit = 20,
-  opts: AdminServiceOptions = {}
+  opts: AdminServiceOptions
 ): Promise<ListRefreshFailuresResult> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data, error } = await supabase
       .from(ERROR_LOG_TABLE)
@@ -259,8 +255,13 @@ export interface ListDeadLetterFailuresResult {
  */
 export async function listDeadLetterFailures(
   supabase: AnySupabaseClient,
-  limit = 50
+  limit = 50,
+  opts: AdminServiceOptions
 ): Promise<ListDeadLetterFailuresResult> {
+  // Task 12 (F6/H-6): this reader had NO service-layer check at
+  // all (no opts, no assert). It now re-verifies the admin before
+  // touching `error_log`, like the other readers in this file.
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   try {
     const { data, error } = await supabase
       .from(ERROR_LOG_TABLE)
@@ -374,11 +375,9 @@ export function isAiErrorRow(row: {
 export async function getAiErrorBreakdown(
   supabase: AnySupabaseClient,
   limit = 200,
-  opts: AdminServiceOptions = {}
+  opts: AdminServiceOptions
 ): Promise<AiErrorBreakdown> {
-  if (opts.adminUserId !== undefined) {
-    await assertAdminServiceAccess(supabase, opts.adminUserId);
-  }
+  await assertAdminServiceAccess(supabase, opts.adminUserId);
   const empty: AiErrorBreakdown = {
     tableMissing: false,
     total: 0,

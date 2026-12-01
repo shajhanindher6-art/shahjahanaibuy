@@ -11,6 +11,7 @@
  */
 
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import Link from 'next/link';
 import { appConfig } from '@/lib/config/app';
 import { SiteHeader } from '@/components/layout/site-header';
@@ -24,14 +25,28 @@ import {
 import { buildItemListJsonLd, toJsonLd } from '@/lib/json-ld';
 
 export const metadata: Metadata = {
-  title: 'Find it in 84 stores — SmartBuy AI',
+  title: 'Find it in 85 stores',
   description: `500 curated shopping searches, each linked to ${ALL_FIND_STORES.length} retailers' own search results. No prices here — each store shows its own results when you click through.`,
   alternates: {
     canonical: `${appConfig.url}/find`,
   },
+  openGraph: {
+    title: 'Find it in 85 stores — SmartBuy AI',
+    description: `500 curated shopping searches, each linked to ${ALL_FIND_STORES.length} retailers' own search results. No prices here — each store shows its own results when you click through.`,
+    url: `${appConfig.url}/find`,
+    type: 'website',
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Find it in 85 stores — SmartBuy AI',
+    description: `500 curated shopping searches, each linked to ${ALL_FIND_STORES.length} retailers' own search results. No prices here — each store shows its own results when you click through.`,
+  },
 };
 
 export default function FindIndexPage() {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
@@ -44,7 +59,7 @@ export default function FindIndexPage() {
             {' / '}
             <span>Find</span>
           </nav>
-          <h1 className="text-3xl font-bold">Find it in 84 stores</h1>
+          <h1 className="text-3xl font-bold">Find it in 85 stores</h1>
           <p className="mt-2 text-muted-foreground">
             {SEARCH_TERMS.length} curated shopping searches. Pick one and
             we link you to each of {ALL_FIND_STORES.length} retailers&rsquo;
@@ -61,6 +76,7 @@ export default function FindIndexPage() {
           {/* ItemList of the real /find/[query] URLs on this page. */}
           <script
             type="application/ld+json"
+            nonce={nonce ?? undefined}
             dangerouslySetInnerHTML={{
               __html: toJsonLd(
                 buildItemListJsonLd(

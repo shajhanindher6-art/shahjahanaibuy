@@ -40,7 +40,7 @@ import { appConfig } from '@/lib/config/app';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Status — SmartBuy AI',
+  title: 'Status',
   description:
     'SmartBuy AI service status, uptime and incident history. Uptime is computed from recorded checks only.',
 };

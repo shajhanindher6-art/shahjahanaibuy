@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Market reports \u2014 SmartBuy AI',
+  title: 'Market reports',
   description:
     'Weekly deal reports, monthly category deep-dives, and seasonal buying guides \u2014 all computed from recorded price history only.',
   alternates: {

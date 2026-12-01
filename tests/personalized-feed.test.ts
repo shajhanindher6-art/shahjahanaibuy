@@ -93,3 +93,19 @@ describe('rankProductsBySignals', () => {
     expect(rankProductsBySignals(products, [laptopAlert])).toHaveLength(4);
   });
 });
+
+describe('PersonalizedDeals — no loading sentence in SSR HTML (Cycle 5, M-94)', () => {
+  it('gates its first render behind mount so crawlers/guests never see "Finding deals…"', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const src = readFileSync(
+      join(process.cwd(), 'components/home/personalized-deals.tsx'),
+      'utf8'
+    );
+    expect(src).toContain('const [mounted, setMounted] = useState(false)');
+    expect(src).toContain('if (!mounted) {');
+    // The loading sentence still exists — only behind mount, while
+    // a real personalization fetch is running.
+    expect(src).toContain('Finding deals picked for you…');
+  });
+});

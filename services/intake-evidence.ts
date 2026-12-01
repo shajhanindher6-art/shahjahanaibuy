@@ -34,6 +34,7 @@
 
 import { availabilitySchema } from '@/services/pipeline/validation';
 import { EBAY_INTAKE_SOURCE } from '@/services/ebay-intake';
+import { STALE_PRICE_DAYS } from '@/lib/price-freshness';
 
 /** Availability values a source may supply (pipeline enum). */
 export type IntakeAvailability = 'in_stock' | 'out_of_stock' | 'limited' | 'preorder' | 'unknown';
@@ -67,6 +68,14 @@ export function resolveIntakeAvailability(
  * means "no evidence", and the approve response/audit log must
  * say the freshness is unattributed rather than letting the
  * default read as a validation date.
+ *
+ * Phase 4 (security, C1) — the preview time is BOUNDED, not just
+ * parseable: it must be within STALE_PRICE_DAYS (7 days) and not
+ * in the future. An unbounded parseable string let an admin (or
+ * a stolen admin session) stamp a product verified with a
+ * weeks-old — or future — "check" that never happened. A
+ * rejected time returns null, and the caller then stamps the
+ * batch unverified (see priceVerificationForIntakeSource).
  */
 export function resolveIntakeDataFreshness(
   source: string,
@@ -75,7 +84,14 @@ export function resolveIntakeDataFreshness(
   if (source !== EBAY_INTAKE_SOURCE) return null;
   if (typeof fetchedAt !== 'string' || !fetchedAt.trim()) return null;
   const time = new Date(fetchedAt).getTime();
-  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+  if (!Number.isFinite(time)) return null;
+  // Phase 4 (security, C1): the check must be real and recent —
+  // within the freshness window and not in the future. Same rule
+  // as the gate's verification-timestamp leg.
+  const ageMs = Date.now() - time;
+  if (ageMs < 0) return null;
+  if (ageMs > STALE_PRICE_DAYS * 24 * 60 * 60 * 1000) return null;
+  return new Date(time).toISOString();
 }
 
 /** True when an intake batch's freshness stamp is a real check date. */

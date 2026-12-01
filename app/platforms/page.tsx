@@ -27,7 +27,7 @@ import {
 } from '@/services/platform-status';
 
 export const metadata = {
-  title: 'Platforms — SmartBuy AI',
+  title: 'Platforms',
   description:
     'Every platform SmartBuy connects to, with honest status: priced merchants, live eBay search, search-link retailers, and the local stores directory.',
 };

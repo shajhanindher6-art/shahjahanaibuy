@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'Smart Deal Finder \u2014 SmartBuy AI',
+  title: 'Smart Deal Finder',
   description:
     'AI-ranked deals, flash sales, coupons, and hidden discounts \u2014 from recorded deals only, never invented prices.',
   alternates: {

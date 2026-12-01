@@ -29,7 +29,25 @@
  * K7): when a real upload lands, it must accept only URLs whose
  * host passes `isAllowedImageHost`, and the owner must supply
  * `IMAGE_ALLOWED_HOSTS` first.
+ *
+ * Phase 4 (Audit 3) — RENDER gate. `isRenderableImageUrl` is the
+ * single choke point for anything that puts a stored image URL in
+ * front of a visitor or a crawler: it requires the canonical
+ * `validateImageUrl` (https-only, no IP literal, no credentials)
+ * AND, when hosts are configured, the allowlist. When no hosts
+ * are configured it falls back to the validator alone — the
+ * allowlist is unconfigured, not "allow everything", and a
+ * fail-closed empty list wired into rendering would blank every
+ * product image today. Client components read the same function:
+ * `IMAGE_ALLOWED_HOSTS` is not a NEXT_PUBLIC_ var, so in a
+ * browser bundle the list reads empty and the gate is
+ * validator-only there; server-side callers (OG / JSON-LD) get
+ * the strict allowlist check once the owner configures hosts.
  */
+
+import { validateImageUrl } from '@/lib/image-url';
+
+/** Hosts from `IMAGE_ALLOWED_HOSTS` (comma-separated), lower-cased, deduped. Empty when unset. */
 
 /** Hosts from `IMAGE_ALLOWED_HOSTS` (comma-separated), lower-cased, deduped. Empty when unset. */
 export function getAllowedImageHosts(): string[] {
@@ -44,8 +62,10 @@ export function getAllowedImageHosts(): string[] {
 /**
  * True only when the URL's hostname is exactly one of the allowed
  * hosts. Fail-closed on every side: an empty/missing list rejects
- * everything, an unparseable or non-http(s) value rejects, and a
- * host that is merely a subdomain of a listed host rejects.
+ * everything, an unparseable or non-https value rejects (Phase 4,
+ * Audit 3 — the allowlist is scheme-blind without this: an
+ * `http:` or `ftp:` URL on a listed host used to return true),
+ * and a host that is merely a subdomain of a listed host rejects.
  *
  * FINAL 100%, F-P2-25 — this exact-host rule is the CANONICAL
  * allowlist. `services/pipeline/image-processing.ts` used to allow
@@ -69,11 +89,16 @@ export function isAllowedImageHost(
   if (typeof value !== 'string' || value.trim() === '') return false;
   let hostname: string;
   try {
-    hostname = new URL(value.trim()).hostname.toLowerCase();
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== 'https:') return false;
+    hostname = parsed.hostname.toLowerCase();
   } catch {
     return false;
   }
   if (!hostname) return false;
+  // Phase 4 (Audit 3): an IP-literal host is never allowlisted,
+  // even if literally listed — same rule as validateImageUrl.
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname) || hostname.includes(':')) return false;
   return allowed.has(hostname);
 }
 
@@ -107,4 +132,34 @@ export function getImageAllowlistConfig(): ImageAllowlistConfig {
         ? `${hosts.length} image host(s) allowlisted`
         : 'No image host allowlisted — IMAGE_ALLOWED_HOSTS is unset and no merchant image host is known yet (owner-gated, F-P1-41). Image storage upload is disabled until hosts are supplied.',
   };
+}
+
+/**
+ * Phase 4 (Audit 3) — the RENDER gate. True only when the URL is
+ * renderable in front of a visitor or a crawler:
+ *
+ * 1. `validateImageUrl` passes (https-only, no IP-literal host, no
+ *    credentials, ≤2048 chars) — this alone already drops every
+ *    `http:` / `data:` / `javascript:` / private-IP URL that the
+ *    old validator used to accept.
+ * 2. When hosts are configured (`allowedHosts` argument, defaulting
+ *    to `IMAGE_ALLOWED_HOSTS`), the host must also be allowlisted.
+ *    When no hosts are configured the gate is validator-only —
+ *    the allowlist is unconfigured, and wiring its fail-closed
+ *    empty list into rendering would blank every product image.
+ *
+ * Callers pass an explicit list in tests; production callers pass
+ * nothing and read the env list. In a browser bundle the env list
+ * reads empty (the var is not NEXT_PUBLIC_), so client components
+ * get validator-only enforcement; server-side callers get the
+ * strict check once the owner configures hosts.
+ */
+export function isRenderableImageUrl(
+  value: unknown,
+  allowedHosts: string[] | undefined = undefined
+): boolean {
+  if (!validateImageUrl(value).valid) return false;
+  const hosts = allowedHosts ?? getAllowedImageHosts();
+  if (hosts.length === 0) return true;
+  return isAllowedImageHost(value, hosts);
 }

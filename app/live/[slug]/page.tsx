@@ -18,6 +18,7 @@
 
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { headers } from 'next/headers';
 import type { Metadata } from 'next';
 import { ExternalLink, Radio } from 'lucide-react';
 import { SiteHeader } from '@/components/layout/site-header';
@@ -45,14 +46,14 @@ export async function generateMetadata({
   const supabase = await createSupabaseServerClient();
   const { session, liveEnabled } = await getLiveSessionDetail(supabase, params.slug);
   if (!liveEnabled || !session) {
-    return { title: 'Live shopping — SmartBuy AI' };
+    return { title: 'Live shopping' };
   }
   const title = `${session.title} — SmartBuy AI`;
   const description =
     session.hostNote ??
     'A scheduled live shopping session — a host walks through real products, each linking to its product page with its recorded price.';
   return {
-    title,
+    title: session.title,
     description,
     alternates: {
       canonical: `${appConfig.url}/live/${session.slug}`,
@@ -93,6 +94,8 @@ function formatLivePrice(price: number, currencyId: string | null): string {
 }
 
 export default async function LiveSessionPage({ params }: { params: { slug: string } }) {
+  // M-105: per-request CSP nonce for the JSON-LD script below.
+  const nonce = headers().get('x-nonce');
   const supabase = await createSupabaseServerClient();
   const { session, products, liveEnabled } = await getLiveSessionDetail(supabase, params.slug);
 
@@ -127,6 +130,7 @@ export default async function LiveSessionPage({ params }: { params: { slug: stri
           (scheduled start, recorded end, host note as description). */}
       <script
         type="application/ld+json"
+        nonce={nonce ?? undefined}
         dangerouslySetInnerHTML={{
           __html: toJsonLd(buildLiveSessionEventJsonLd(appConfig.url, session)),
         }}
@@ -191,7 +195,7 @@ export default async function LiveSessionPage({ params }: { params: { slug: stri
               <a
                 href={session.streamUrl}
                 target="_blank"
-                rel="noopener noreferrer"
+                rel="nofollow sponsored noopener noreferrer"
                 className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
               >
                 Watch the live stream <ExternalLink className="h-4 w-4" />

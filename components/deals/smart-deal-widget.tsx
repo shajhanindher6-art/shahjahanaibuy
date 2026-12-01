@@ -21,6 +21,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Price } from '@/components/region/price';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 
 interface SmartDealItem {
   dealId: string | null;
@@ -169,7 +170,19 @@ export function SmartDealWidget({ title = 'Smart Deals For You', limit = 6, clas
             <Link href={`/products/${deal.product!.slug}`}>
               <CardContent className="p-4">
                 <div className="mb-3 h-32 overflow-hidden rounded-lg bg-muted">
-                  {deal.product!.imageUrl && !failedImages.has(deal.product!.id) ? (
+                  {/* Phase 5 (WS2) — canonical render gate: the raw
+                      <img> stays (next/image remotePatterns allows
+                      only Unsplash + Pexels, so next/image would
+                      throw on merchant hosts), but the URL must
+                      pass isRenderableImageUrl — https-only, no
+                      IP literal, no credentials — before it
+                      renders. An invalid URL falls through to the
+                      Tag placeholder below, never a broken or
+                      attacker-chosen image. This is the validator
+                      (safe-hotlink) tier, not the strict host
+                      allowlist: IMAGE_ALLOWED_HOSTS is unset, and
+                      the strict list gates storage uploads only. */}
+                  {deal.product!.imageUrl && isRenderableImageUrl(deal.product!.imageUrl) && !failedImages.has(deal.product!.id) ? (
                     // eslint-disable-next-line @next/next/no-img-element -- remote merchant image; next/image remotePatterns allows only Unsplash + Pexels
                     <img
                       src={deal.product!.imageUrl}

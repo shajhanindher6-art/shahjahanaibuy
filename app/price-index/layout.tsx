@@ -10,7 +10,7 @@ import type { Metadata } from 'next';
 import { appConfig } from '@/lib/config/app';
 
 export const metadata: Metadata = {
-  title: 'SmartBuy Price Index \u2014 SmartBuy AI',
+  title: 'SmartBuy Price Index',
   description:
     'A monthly price index per category and region, computed only from recorded price history. The base month is 100.',
   alternates: {

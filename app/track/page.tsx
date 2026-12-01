@@ -20,6 +20,7 @@ import { ExternalLink, Search, Bell } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { isRenderableImageUrl } from '@/lib/image-allowlist';
 import { SiteHeader } from '@/components/layout/site-header';
 import { PageJsonLd } from '@/components/seo/page-json-ld';
 import { SiteFooter } from '@/components/layout/site-footer';
@@ -35,6 +36,15 @@ function TrackContent() {
   const price = Number.isFinite(priceNum) ? priceNum : null;
   const url = params.get('url') ?? '';
   const image = params.get('image') ?? '';
+  // Phase 5 (WS2) — ?image= is fully user-controlled (any link
+  // can point at /track?image=<attacker URL>), so it is rendered
+  // ONLY when it passes the canonical render gate (https-only,
+  // no IP literal, no credentials, ≤2048 chars). Anything else —
+  // http:, data:, javascript:, localhost, IP literal, relative —
+  // renders no image at all: an honest empty state, never a
+  // broken image or an attacker-chosen URL. next/image
+  // `unoptimized` does not validate the source; this gate does.
+  const renderableImage = image && isRenderableImageUrl(image) ? image : null;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -51,8 +61,8 @@ function TrackContent() {
           <CardTitle className="text-base">Found on the external store</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {image && (
-<Image src={image} alt={title || 'Product'} width={400} height={200} unoptimized className="h-40 w-auto rounded-md object-contain" />
+          {renderableImage && (
+<Image src={renderableImage} alt={title || 'Product'} width={400} height={200} unoptimized className="h-40 w-auto rounded-md object-contain" />
           )}
           <p className="font-medium">{title || 'No product title was detected.'}</p>
           {price !== null && <p className="text-lg font-semibold text-green-600">${price.toFixed(2)}</p>}
@@ -60,7 +70,7 @@ function TrackContent() {
             <a
               href={url}
               target="_blank"
-              rel="noopener noreferrer"
+              rel="nofollow sponsored noopener noreferrer"
               className="flex items-center gap-1 text-sm text-blue-600 hover:underline"
             >
               View original page <ExternalLink className="h-3.5 w-3.5" />

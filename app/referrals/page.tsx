@@ -28,7 +28,7 @@ import { appConfig } from '@/lib/config/app';
 import { ReferralLinkCard } from '@/components/referrals/referral-link-card';
 
 export const metadata: Metadata = {
-  title: 'Referrals — SmartBuy AI',
+  title: 'Referrals',
   description:
     'How SmartBuy referrals work: one shareable link per account, clicks counted only, no signup tracking, no cash rewards — points and badges come from verified deals, not referrals.',
   alternates: {

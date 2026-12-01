@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   convertCurrency,
+  convertCurrencyWithRates,
   formatConvertedAmount,
   isCurrencyCode,
+  liveRatesNote,
   parseConverterParams,
   RATES_NOTE,
   SUPPORTED_CURRENCIES,
 } from '@/lib/currency-converter';
+import type { FxRateSet } from '@/services/fx-rates';
 
 describe('convertCurrency', () => {
   it('covers 51 currencies, USD first', () => {
@@ -80,5 +83,65 @@ describe('formatConvertedAmount', () => {
   it('formats with the currency code', () => {
     expect(formatConvertedAmount(279720, 'PKR')).toContain('279,720');
     expect(formatConvertedAmount(100, 'USD')).toBe('$100.00');
+  });
+});
+
+describe('convertCurrencyWithRates — live daily FX (M-59)', () => {
+  const liveFx: FxRateSet = {
+    base: 'USD',
+    // Units per 1 USD: PKR 278.5, EUR 0.92, GBP 0.79.
+    rates: { PKR: 278.5, EUR: 0.92, GBP: 0.79, USD: 1 },
+    source: 'live',
+    fetchedAt: '2026-11-23T00:00:00Z',
+    provider: 'open.er-api.com',
+  };
+
+  it('$999 → PKR uses the live rate (999 × 278.5)', () => {
+    const result = convertCurrencyWithRates(999, 'USD', 'PKR', liveFx);
+    expect(result?.converted).toBe(278221.5);
+    expect(result?.source).toBe('live');
+    expect(result?.fetchedAt).toBe('2026-11-23T00:00:00Z');
+    expect(result?.usdValue).toBe(999);
+  });
+
+  it('EUR → GBP goes via the live cross rate (0.79 / 0.92)', () => {
+    const result = convertCurrencyWithRates(100, 'EUR', 'GBP', liveFx);
+    expect(result?.converted).toBeCloseTo(85.87, 2);
+    expect(result?.rate).toBeCloseTo(0.858696, 6);
+    expect(result?.usdValue).toBeCloseTo(108.7, 2);
+    expect(result?.source).toBe('live');
+  });
+
+  it('same currency returns the amount unchanged and still reports live', () => {
+    const result = convertCurrencyWithRates(50, 'PKR', 'PKR', liveFx);
+    expect(result?.converted).toBe(50);
+    expect(result?.rate).toBe(1);
+    expect(result?.source).toBe('live');
+  });
+
+  it('falls back to the static table when the live set has no rate for the pair', () => {
+    const noPkr: FxRateSet = { ...liveFx, rates: { EUR: 0.92, GBP: 0.79 } };
+    const result = convertCurrencyWithRates(999, 'USD', 'PKR', noPkr);
+    expect(result?.converted).toBe(279720);
+    expect(result?.source).toBe('static');
+    expect(result?.fetchedAt).toBeNull();
+  });
+
+  it('falls back to the static table when the set is static', () => {
+    const staticFx: FxRateSet = { ...liveFx, source: 'static', fetchedAt: null };
+    const result = convertCurrencyWithRates(999, 'USD', 'PKR', staticFx);
+    expect(result?.converted).toBe(279720);
+    expect(result?.source).toBe('static');
+  });
+
+  it('rejects non-positive amounts and unknown codes', () => {
+    expect(convertCurrencyWithRates(0, 'USD', 'PKR', liveFx)).toBeNull();
+    expect(convertCurrencyWithRates(10, 'XXX' as never, 'PKR', liveFx)).toBeNull();
+  });
+
+  it('labels the live rate as daily, never real-time', () => {
+    expect(liveRatesNote('2026-11-23T00:00:00Z')).toMatch(/Live daily rate as of/);
+    expect(liveRatesNote('2026-11-23T00:00:00Z')).toMatch(/not real-time/);
+    expect(liveRatesNote(null)).toMatch(/Live daily rate/);
   });
 });

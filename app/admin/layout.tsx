@@ -13,7 +13,7 @@ import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { createSupabaseServiceClient } from '@/lib/supabase/service';
-import { fetchProfileRoleName } from '@/lib/admin-role';
+import { fetchProfileRoleWithPermissions, hasAdminPermission } from '@/lib/admin-role';
 
 // Section 14, Chunk 6: robots noindex — /admin is auth-gated (and
 // disallowed in robots.txt); it is not content to index. No
@@ -45,10 +45,20 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   // via `role_id → roles.name` — `profiles` has NO `role` column in
   // the migration chain, so selecting `role` errored and the guard
   // redirected everyone (including the real admin) to /dashboard.
+  // Overnight B3 (H-5): the check now also enforces the `permissions`
+  // JSONB (Final 100%, F-P1-61) via fetchProfileRoleWithPermissions
+  // + hasAdminPermission — an admin-named role without '*' /
+  // 'admin:access' is denied, same as requireAdmin and
+  // requireAdminPage. `hasAdminPermission` reads a ProfileRoleRow,
+  // so the fetched name + permissions are re-shaped into that row.
   const service = createSupabaseServiceClient();
-  const roleName = service ? await fetchProfileRoleName(service, user.id) : null;
-  if (roleName !== 'admin') {
-    redirect('/dashboard');
+  const role = service ? await fetchProfileRoleWithPermissions(service, user.id) : null;
+  if (
+    !hasAdminPermission(
+      role ? { roles: { name: role.roleName, permissions: role.permissions } } : null
+    )
+  ) {
+    redirect('/dashboard?reason=forbidden');
   }
 
   return <>{children}</>;

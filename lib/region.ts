@@ -6,11 +6,13 @@
  *   registry does NOT invent merchants, platforms, or deals for any
  *   country — it only localises (a) the display currency and
  *   (b) the *domain* of an Amazon search link (Best Buy stays US/CA).
- * - Prices are stored in USD. Converted prices use the APPROXIMATE
- *   static FX rates in services/currency.ts (original block reviewed
- *   2026-11-01, worldwide-expansion block reviewed 2026-11-02),
- *   never a live rate, and are always shown with "≈" plus the USD
- *   value in small text.
+ * - Prices are stored in USD. Converted prices use the live
+ *   daily feed (services/fx-rates.ts, open.er-api.com) when it
+ *   answers, and fall back to the APPROXIMATE static FX rates
+ *   in services/currency.ts (original block reviewed
+ *   2026-11-01, worldwide-expansion block reviewed 2026-11-02)
+ *   otherwise. Live rates carry their date; static rates are
+ *   always shown with "≈" plus the USD value in small text.
  * - No per-country deal data exists: a visitor from any country
  *   sees the same catalog and deals, priced in their currency.
  * - Worldwide expansion (2026-11-02): 60 regions. Section 8

@@ -20,8 +20,8 @@ export const GUEST_REFERRAL_TOKEN_KEY = 'sb-guest-referral-token';
  * Section 15, B13 — a `?ref=` code seen on the sign-up page is
  * kept here until a session exists: email-confirmation signups
  * have no session at sign-up time, so the code must survive the
- * redirect to /auth/callback, which attempts attribution once the
- * user is signed in. Cleared once attribution answers
+ * confirmation redirect; the AuthProvider's SIGNED_IN handler
+ * attempts attribution once the user is signed in. Cleared once attribution answers
  * definitively (attributed or ignored); kept for a later attempt
  * when the request could not reach the server.
  */

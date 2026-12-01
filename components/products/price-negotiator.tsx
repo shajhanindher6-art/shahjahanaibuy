@@ -37,7 +37,15 @@ export function PriceNegotiator({
   slug: string;
   productId: string;
   productName: string;
-  /** Cheapest current merchant price (USD), or null when unknown. */
+  /**
+   * Cheapest current merchant price (USD), or null when unknown.
+   * H-06 Task 2 — REMAINING ASSUMPTION: the product page feeds
+   * this from the merchants API (first listing's raw price), which
+   * carries no currency — it is passed to the gap engine as the
+   * comparable value, but it is NOT a verified USD price and NOT
+   * an FX estimate. Fixing it needs currency plumbed through the
+   * merchants API (services/commerce.ts), a separate task.
+   */
   cheapestPriceUsd: number | null;
 }) {
   const [history, setHistory] = useState<PricePoint[]>([]);
@@ -141,8 +149,8 @@ export function PriceNegotiator({
           <div className="space-y-2 rounded-lg border p-3 text-sm">
             <p>
               Cheapest today:{' '}
-              {gap.currentCheapestUsd !== null ? (
-                <Price usd={gap.currentCheapestUsd} showOriginal={false} />
+              {gap.currentCheapestComparableUsd !== null ? (
+                <Price usd={gap.currentCheapestComparableUsd} showOriginal={false} />
               ) : (
                 'unknown'
               )}
@@ -164,11 +172,11 @@ export function PriceNegotiator({
               <p className="font-medium text-green-600">
                 Your target is already met — the cheapest listing is at or below it today.
               </p>
-            ) : gap.gapVsCurrentUsd !== null ? (
+            ) : gap.gapVsCurrentComparableUsd !== null ? (
               <p>
                 Gap to today&apos;s cheapest price:{' '}
                 <span className="font-medium">
-                  <Price usd={Math.abs(gap.gapVsCurrentUsd)} showOriginal={false} />
+                  <Price usd={Math.abs(gap.gapVsCurrentComparableUsd)} showOriginal={false} />
                   {gap.gapVsCurrentPct !== null ? ` (${Math.abs(gap.gapVsCurrentPct)}% below)` : ''}
                 </span>
               </p>

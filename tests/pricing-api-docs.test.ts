@@ -48,7 +48,7 @@ describe('Section 12 — pricing page', () => {
 
   it('has metadata with a canonical /pricing URL', () => {
     const page = read('app/pricing/page.tsx');
-    expect(page).toContain("title: 'Pricing — SmartBuy AI'");
+    expect(page).toContain("title: 'Pricing'");
     expect(page).toContain('canonical: `${appConfig.url}/pricing`');
   });
 

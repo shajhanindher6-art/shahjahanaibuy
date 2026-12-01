@@ -17,7 +17,7 @@
  */
 
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { getCachedProductBySlug } from '@/services/products';
+import { getCachedProductBySlug, getLowestMerchantPrices } from '@/services/products';
 import { getProductImagesWithVerification } from '@/services/product-images';
 import { getCachedMerchantProducts } from '@/services/commerce';
 import { getCachedReviewSummary } from '@/services/reviews';
@@ -36,27 +36,51 @@ export async function getProductSeo(
     const product = await getCachedProductBySlug(supabase, slug);
     if (!product) return null;
 
+    // Phase 4 (perf): the three reads below are independent once
+    // product.id is known — one Promise.all instead of three
+    // sequential round-trips on every first product-page render.
+    // The gallery call keeps its own catch: a gallery failure
+    // still yields a null verification status, never a null page.
+    const [listings, summary, gallery, lowestMap] = await Promise.all([
+      getCachedMerchantProducts(supabase, product.id),
+      getCachedReviewSummary(supabase, product.id),
+      getProductImagesWithVerification(supabase, product.id).catch(
+        () => null
+      ),
+      getLowestMerchantPrices(supabase, [product.id]).catch(
+        () => new Map()
+      ),
+    ]);
     // Cheapest first (the service orders by price ascending).
     // Cached (Section 18, item 26): generateMetadata and the page
     // body each call getProductSeo per request — the second call
     // hits these SWR caches instead of re-querying.
-    const listings = await getCachedMerchantProducts(supabase, product.id);
     const cheapest = listings[0] ?? null;
-    const summary = await getCachedReviewSummary(supabase, product.id);
+    // H-06 Task 2 — the SEO price is the single per-currency
+    // entry, and ONLY when its currency is recorded (not assumed
+    // and not an unresolvable id). Mixed currencies (several
+    // entries) or an assumed/unknown currency mean there is NO
+    // single honest offer price: lowestPrice + priceCurrency read
+    // as null and buildProductJsonLd suppresses the Offer entirely
+    // (no 'USD' fallback, no guessed currency). The product page
+    // itself still renders the real per-currency prices.
+    const entries = lowestMap.get(product.id)?.cheapestByCurrency ?? [];
+    const singleRecordedEntry =
+      entries.length === 1 &&
+      !entries[0].currencyAssumed &&
+      !entries[0].unknownCurrencyId
+        ? entries[0]
+        : null;
 
     // FINAL 100%, F-P2-33 — the primary gallery image's
     // verification verdict (migration 069; null when unknown or
     // when there are no gallery rows). A known-broken image must
     // never become the og:image; an unchecked hotlink keeps the
     // previous behaviour.
-    let imageVerificationStatus: ProductSeoData['imageVerificationStatus'] = null;
-    try {
-      const gallery = await getProductImagesWithVerification(supabase, product.id);
-      const primary = gallery.images.find((img) => img.isPrimary) ?? gallery.images[0];
-      imageVerificationStatus = primary?.verificationStatus ?? null;
-    } catch {
-      imageVerificationStatus = null;
-    }
+    const primary =
+      gallery?.images.find((img) => img.isPrimary) ?? gallery?.images[0];
+    const imageVerificationStatus: ProductSeoData['imageVerificationStatus'] =
+      primary?.verificationStatus ?? null;
 
     return {
       id: product.id,
@@ -69,14 +93,32 @@ export async function getProductSeo(
       imageVerificationStatus,
       gtin: product.gtin,
       confidenceScore: product.confidenceScore,
-      lowestPrice: cheapest ? cheapest.price : null,
+      lowestPrice: singleRecordedEntry ? singleRecordedEntry.price : null,
+      priceCurrency: singleRecordedEntry ? singleRecordedEntry.currencyCode : null,
+      priceCurrencyAssumed:
+        entries.length === 1 ? entries[0].currencyAssumed : entries.length > 1,
+      // SEO Batch 2 (M-01): distinct merchants with a recorded
+      // listing — the meta description quotes this count. A
+      // merchant with two listings still counts once.
+      retailerCount: new Set(
+        listings
+          .map((l) => l.merchantId)
+          .filter((id) => typeof id === 'string' && id.length > 0)
+      ).size,
       // Section 17, Stage C item 14: verification of the shown
       // lowest price — the cheapest listing's own status when a
       // listing exists (it is the price the page shows), else the
       // product-level rollup. Pre-migration both read 'unverified'.
       priceVerificationStatus:
-        cheapest?.priceVerificationStatus ?? product.priceVerificationStatus ?? 'unverified',
-      priceVerifiedAt: cheapest?.priceVerifiedAt ?? product.priceVerifiedAt ?? null,
+        singleRecordedEntry?.priceVerificationStatus ??
+        cheapest?.priceVerificationStatus ??
+        product.priceVerificationStatus ??
+        'unverified',
+      priceVerifiedAt:
+        singleRecordedEntry?.priceVerifiedAt ??
+        cheapest?.priceVerifiedAt ??
+        product.priceVerifiedAt ??
+        null,
       // Section 15 P1-11: the recorded freshness timestamp travels
       // with the SEO facts so the page can render "Prices last
       // checked" server-side — no extra query, no client fetch.

@@ -237,12 +237,18 @@ export async function generateWeeklyDigest(
   try {
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
+    // Phase 5.5 Task A — a digest deal is a live offer when the
+    // digest is read, so the same strict expiry rule as getDeals
+    // applies: end_at strictly after now (end_at == now counts as
+    // expired). A deal created this week but already ended must
+    // not be listed as a current top deal.
     const { data: deals } = await supabase
       .from('deals')
       .select('id, title, discount_type, discount_value, end_at')
       .eq('active', true)
       .is('deleted_at', null)
       .gte('created_at', weekAgo)
+      .gt('end_at', new Date().toISOString())
       .order('discount_value', { ascending: false })
       .limit(5);
 

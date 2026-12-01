@@ -37,7 +37,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Monitoring — Admin — SmartBuy AI',
+  title: 'Monitoring — Admin',
   description: 'Alert delivery and background job monitoring. Admin only.',
   robots: {
     index: false,
